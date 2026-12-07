@@ -52,6 +52,8 @@ test('draws and edits a parcel, selects map frontage, and renders results for th
   await expect(page.getByText('TEST FIXTURE', { exact: false })).toBeVisible();
   await expect(mapWorkspace(page)).toHaveAttribute('data-map-ready', 'true');
   await expect(status(page)).toHaveText('Checked concept available');
+  await expect(currentResult(page).getByText('1 of 2 intended candidates generated and independently checked')).toBeVisible();
+  await expect(currentResult(page).getByText('Reasons for missing candidates are unknown.')).toBeVisible();
   await drawAndEditParcel(page);
 
   await page.getByText('Office', { exact: true }).click();
@@ -135,7 +137,9 @@ test('reports invalid inputs, worker errors and a valid result with no checked c
   await expect(page.getByRole('button', { name: 'Retry computation' })).toBeVisible();
   await widthInput(page).fill('6');
   await expect(status(page)).toHaveText('No checked concept');
+  await expect(currentResult(page).getByText('0 of 2 intended candidates generated and independently checked')).toBeVisible();
   await expect(page.getByText('No checked concept found for this scenario.')).toBeVisible();
+  await expect(currentResult(page).getByText('Feasibility remains undetermined.')).toBeVisible();
   await expect(mapWorkspace(page)).toHaveAttribute('data-map-ready', 'true');
   await expect(page.getByRole('button', { name: 'Envelope', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Concept', exact: true })).toBeDisabled();
@@ -146,8 +150,26 @@ test('uses the production entry without a fixture and fits requested desktop and
   await expect(status(page)).toHaveText('Checked concept available');
   await expect(page.getByText('TEST FIXTURE', { exact: false })).toHaveCount(0);
   await expect(page.getByText('Synthetic parcel & assumed ROW')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Illustrative parcel near 313 Silom Road' })).toBeVisible();
   await expect(page.getByLabel('Site mode')).toHaveCount(0);
   await expect(mapView(page, 'Concept')).toBeEnabled();
+  await expect(drawnArea(page)).toHaveText('4,864 m²');
+  const far = page.locator('.nominal-far');
+  await expect(far).toContainText('≈ 48,640 m²');
+  await expect(far).toContainText('10× traced site area');
+  await expect(far).toContainText('Conditional on zoning and site-area verification');
+  const result = currentResult(page);
+  await expect(result.getByText('2 of 2 intended candidates generated and independently checked')).toBeVisible();
+  const envelope = result.locator('.envelope-note');
+  await expect(envelope.getByText('Restricted low-rise screening envelope', { exact: true })).toBeVisible();
+  await expect(envelope).toContainText('Modeled counted floor-area upper bound 9,995 m²');
+  await expect(envelope).toContainText('22 m above construction ground for the envelope top and 9,995 m²');
+  await expect(envelope).toContainText('≥23 m for high-rise (roof deck above construction ground)');
+  await expect(envelope).toContainText('≥10,000 m² for extra-large (counted floor area in one building)');
+  await mapView(page, 'Envelope').click();
+  await expect(mapWorkspace(page).getByText('Restricted low-rise screening envelope', { exact: true })).toBeVisible();
+  await expect(mapWorkspace(page).getByText('Road setback and height screening conditional')).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Envelope height band' }).locator('option').last()).toHaveText('20–22 m');
   for (const [width, height] of [[1280, 800], [1440, 900], [390, 844]]) {
     await page.setViewportSize({ width: width!, height: height! });
     const map = await mapWorkspace(page).boundingBox();
@@ -264,4 +286,33 @@ test('runs live feasibility with local context, updates both concepts, and check
     await expect(mapWorkspace(page).getByRole('alert')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
   });
+});
+
+test('withholds the production screening envelope for an inner notch frontage and restores it on an outer edge', async ({ page }) => {
+  await page.goto('/');
+  const map = mapWorkspace(page);
+  await expect(map).toHaveAttribute('data-map-ready', 'true');
+  await page.getByRole('button', { name: 'Draw parcel' }).click();
+  const canvas = await page.getByTestId('map-canvas').boundingBox();
+  if (!canvas) throw new Error('Map canvas has no bounds');
+  const cx = canvas.x + canvas.width / 2;
+  const cy = canvas.y + canvas.height / 2;
+  const vertices = [[-112, 70], [112, 70], [112, -70], [35, -70], [35, 8], [-35, 8], [-35, -70], [-112, -70]] as const;
+  for (const [x, y] of vertices) await page.mouse.click(cx + x, cy + y);
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText('Scenario incomplete');
+
+  const frontage = page.getByLabel('Frontage edge');
+  await frontage.selectOption('4');
+  await expect(map.getByText('Road setback and height unsupported')).toBeVisible();
+  await expect(map.getByText('Screening envelope unavailable', { exact: true })).toBeVisible();
+  await expect(page.getByRole('complementary').getByText(/The selected frontage is an inner edge/)).toBeVisible();
+  await expect(currentResult(page).getByRole('button', { name: 'View envelope' })).toBeDisabled();
+  await expect(mapView(page, 'Envelope')).toBeDisabled();
+
+  await frontage.selectOption('0');
+  await expect(map.getByText('Road setback and height unsupported')).toHaveCount(0);
+  await expect(mapView(page, 'Envelope')).toBeEnabled();
+  await mapView(page, 'Envelope').click();
+  await expect(map.getByText('Road setback and height screening conditional')).toBeVisible();
 });

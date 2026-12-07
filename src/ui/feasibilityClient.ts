@@ -46,6 +46,8 @@ export interface FeasibilityClient {
   dispose(): void;
 }
 
+export const FEASIBILITY_TIMEOUT_MS = 20_000;
+
 export function createFeasibilityClient(
   transport: FeasibilityTransport,
   onResponse: (response: WorkerResponse) => void,
@@ -54,34 +56,53 @@ export function createFeasibilityClient(
   let latest = -1;
   let inFlight: WorkerRequest | undefined;
   let pending: WorkerRequest | undefined;
-  let failure: string | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribe: Unsubscribe | undefined;
   let disposed = false;
 
-  function fail(message: string) {
-    if (disposed || failure !== undefined) return;
-    failure = message;
+  function clearInFlight() {
+    clearTimeout(deadline);
+    deadline = undefined;
     inFlight = undefined;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearInFlight();
     pending = undefined;
+    unsubscribe?.();
+    transport.dispose();
+  }
+
+  function fail(message: string) {
+    if (disposed) return;
+    dispose();
     onFailure(message);
   }
 
   function sendPending() {
-    if (inFlight || !pending || failure !== undefined || disposed) return;
-    inFlight = pending;
+    if (inFlight || !pending || disposed) return;
+    const request = pending;
+    inFlight = request;
     pending = undefined;
+    deadline = setTimeout(() => {
+      if (inFlight === request) fail('The feasibility calculation timed out. Retry to start a fresh worker for the current scenario.');
+    }, FEASIBILITY_TIMEOUT_MS);
     try {
-      transport.send(inFlight);
+      transport.send(request);
     } catch (error) {
       fail(error instanceof Error ? error.message : 'The request could not be sent to the worker.');
     }
   }
 
-  const unsubscribe = transport.listen((response) => {
+  unsubscribe = transport.listen((response) => {
     if (disposed || !inFlight || !isCurrentResponse(response, inFlight.revision)) return;
-    inFlight = undefined;
+    clearInFlight();
     if (isCurrentResponse(response, latest)) onResponse(response);
     sendPending();
   }, fail);
+  if (disposed) unsubscribe();
 
   return {
     submit(request) {
@@ -95,11 +116,6 @@ export function createFeasibilityClient(
       latest = revision;
       pending = undefined;
     },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      unsubscribe();
-      transport.dispose();
-    },
+    dispose,
   };
 }

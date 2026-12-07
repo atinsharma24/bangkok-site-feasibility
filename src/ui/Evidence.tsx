@@ -59,7 +59,7 @@ export function Evidence({ isIllustrative, site, projection, parcelCitations }: 
       {isIllustrative ? (
         <section className="evidence-group">
           <h3>313 Silom · reported reference</h3>
-          <p>Secondary appraisal references are separate from the scenario used by the model.</p>
+          <p>The secondary appraisal locates the study. Its reported area, frontage and zoning describe the property referenced by that source.</p>
           <ul className="evidence-list">
             <Item label="Property point" evidence={reported.reportedLocation} format={([lng, lat]) => `${lat}° N, ${lng}° E · approximate`} />
             <Item label="Reported zoning" evidence={reported.zone} />
@@ -81,6 +81,7 @@ export function Evidence({ isIllustrative, site, projection, parcelCitations }: 
       {site && (
         <section className="evidence-group">
           <h3>Inputs used in the model</h3>
+          {isIllustrative && <p>The parcel shape and zone are scenario assumptions. The selected edge and editable ROW determine the straight road geometry where the model supports it.</p>}
           <ul className="evidence-list">
             <Item label="Zone membership" evidence={site.zoneMembership} />
             <Item label="Deed area" evidence={site.deedAreaM2} format={area} />

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { validateSiteInput, type GeoPolygon, type LocalProjection, type XY } from '../../src/contracts';
 import { BANGKOK_UI_PROJECTION, createCoordinates, fromGeoJSON, parcelArea, toGeoJSON } from '../../src/map/coordinates';
 import { siteShapes } from '../../src/map/features';
+import { roadScreening } from '../../src/ui/resultMetrics';
 import { buildScenario, demoDraft, frontageGeometry, hasDocumentedEvidence, scenarioWidth, updatedFrontage } from '../../src/ui/scenario';
+import { computeFeasibility } from '../../src/worker/computeFeasibility';
 
 const coords = createCoordinates(BANGKOK_UI_PROJECTION);
 const rectangle: XY[] = [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 20 }, { x: 0, y: 20 }];
@@ -40,6 +42,37 @@ describe('UI geometry adapter', () => {
       expect(coords.toXY(geometry.center!.a).y).toBeCloseTo(-6, 5);
       expect(coords.toXY(geometry.far!.a).y).toBeCloseTo(-12, 5);
     }
+  });
+
+  it('withholds a straight alignment through a valid concave notch and recovers on an outer edge', () => {
+    const parcel: GeoPolygon = {
+      outer: [[0, 0], [70, 0], [70, 65], [45, 65], [45, 25], [25, 25], [25, 65], [0, 65]]
+        .map(([x, y]) => coords.toLngLat({ x: x!, y: y! })),
+      holes: [],
+    };
+    const draft = { ...demoDraft(coords), parcel, parcelProvenance: 'user-drawn' as const };
+    const site = buildScenario({ ...draft, edgeIndex: 4 }, 1, coords)!;
+    expect(site.frontageRoad.nearBoundary).toMatchObject({ state: 'unknown', reason: expect.stringContaining('inner edge') });
+    expect(site.frontageRoad.farBoundary.state).toBe('unknown');
+    expect(site.frontageRoad.centreline.state).toBe('unknown');
+    expect(siteShapes(site, parcel).features.map(({ properties }) => properties?.kind)).toEqual(['parcel']);
+    const result = computeFeasibility({ type: 'compute', revision: 1, site });
+    if (result.type !== 'result') throw new Error(JSON.stringify(result));
+    expect(result.envelope.slices.some(({ allowed }) => allowed.length > 0)).toBe(true);
+    expect(result.envelope.unsupported).toEqual(expect.arrayContaining(['bma.road-setback', 'bma.road-height'].map((ruleId) =>
+      expect.objectContaining({ ruleId, reason: expect.stringContaining('inner edge') }))));
+    expect(result.reports.length).toBeGreaterThan(0);
+    for (const report of result.reports) {
+      expect(report.overall.status).toBe('conditional');
+      expect(report.results).toContainEqual(expect.objectContaining({ ruleId: 'bma.road-height', status: 'unknown' }));
+    }
+    expect(roadScreening(site, result.envelope)).toMatchObject({ status: 'unavailable' });
+
+    const revised = buildScenario({ ...draft, edgeIndex: 0 }, 2, coords)!;
+    const recovered = computeFeasibility({ type: 'compute', revision: 2, site: revised });
+    if (recovered.type !== 'result') throw new Error(JSON.stringify(recovered));
+    expect(revised.frontageRoad.nearBoundary.state).toBe('known');
+    expect(roadScreening(revised, recovered.envelope)).toMatchObject({ status: 'conditional' });
   });
 
   it('preserves an unsplit edge when a different edge gains a vertex', () => {

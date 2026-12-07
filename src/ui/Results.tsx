@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import type { CheckResult, Envelope, ValidationIssue } from '../contracts';
-import { RULE_MATRIX } from '../rules/matrix';
+import { PARAMS, RULE_MATRIX } from '../rules/matrix';
 import { SourceLinks } from './Evidence';
 import { formatNumber, formatRange } from './format';
-import { conceptMetrics, type CheckedConcept } from './resultMetrics';
+import {
+  conceptMetrics, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
+  type candidateOutcome, type CheckedConcept, type roadScreening,
+} from './resultMetrics';
 
 const CONCEPT_LABEL = {
   'broad-lower-block': 'Broad lower block',
@@ -32,17 +35,26 @@ function measured(value: number | undefined, unit = ''): string {
   return value !== undefined ? `${formatNumber(value)}${unit ? ` ${unit}` : ''}` : '—';
 }
 
-export function ResultSummary({ checked, selected, envelope, warnings, onSelect, showEnvelope, showConcept, showChecks }: {
+export function ResultSummary({
+  checked, selected, envelope, envelopeAvailable, road, candidates, warnings, fixture, onSelect, showEnvelope, showConcept, showChecks,
+}: {
   checked: readonly CheckedConcept[];
   selected?: CheckedConcept;
   envelope: Envelope;
+  envelopeAvailable: boolean;
+  road: ReturnType<typeof roadScreening>;
+  candidates: ReturnType<typeof candidateOutcome>;
   warnings: readonly ValidationIssue[];
+  fixture: boolean;
   onSelect: (conceptId: string) => void;
   showEnvelope: () => void;
   showConcept: () => void;
   showChecks: () => void;
 }) {
   const metrics = selected ? conceptMetrics(selected) : undefined;
+  const otherWarnings = warnings.filter((issue) => !candidates.rejected.includes(issue));
+  const missingCandidates = candidates.generatedAndChecked === undefined
+    || candidates.generatedAndChecked < candidates.intended;
   return (
     <section className="result-summary" aria-label="Current feasibility result">
       <div className="result-heading">
@@ -50,6 +62,30 @@ export function ResultSummary({ checked, selected, envelope, warnings, onSelect,
         <span className="chip" data-grade={selected?.report.overall.status === 'fail' ? 'fail' : 'assumption'}>
           {selected?.report.overall.status === 'fail' ? 'Fails modeled checks' : 'Concept-stage conditional'}
         </span>
+      </div>
+      <div className="candidate-outcome">
+        <strong>{candidates.generatedAndChecked ?? 'Unknown'} of {candidates.intended} intended candidates generated and independently checked</strong>
+        <p>{checked.length} available · {candidates.rejected.length} reported rejected.</p>
+        {candidates.rejected.length > 0 && <ul className="issues-list">
+          {candidates.rejected.map(({ path, message }) => <li key={path}>{message}</li>)}
+        </ul>}
+        {missingCandidates && <p>Reasons for missing candidates are unknown.</p>}
+      </div>
+      <div className="envelope-note">
+        <div>
+          <div className="envelope-title">
+            <strong>{fixture ? 'Fixture envelope' : 'Restricted low-rise screening envelope'}</strong>
+            <button type="button" disabled={!envelopeAvailable} onClick={showEnvelope}>View envelope</button>
+          </div>
+          {road?.status === 'unavailable'
+            ? <p>Envelope unavailable while road setback and height screening are unsupported.</p>
+            : <p>Modeled counted floor-area upper bound {formatRange(envelope.areaUpperBoundM2, 'm²')}.</p>}
+          {!fixture && <>
+            <p>Computational caps are {formatNumber(SCREENING_HEIGHT_CAP_M)} m above construction ground for the envelope top and {formatNumber(SCREENING_AREA_CAP_M2, 0)} m² of counted floor area. The site’s legal development maximum remains undetermined.</p>
+            <p>MR33 thresholds are ≥{formatNumber(PARAMS.mr33.highRiseRoofDeckAtLeastM)} m for high-rise (roof deck above construction ground) and ≥{formatNumber(PARAMS.mr33.extraLargeAreaAtLeastM2, 0)} m² for extra-large (counted floor area in one building).</p>
+          </>}
+          {road?.status === 'conditional' && <p className="road-conditional">{road.reason}</p>}
+        </div>
       </div>
       {selected ? (
         <>
@@ -71,20 +107,17 @@ export function ResultSummary({ checked, selected, envelope, warnings, onSelect,
             <div><dt>BMA land open space</dt><dd>{formatRange(metrics?.landOpen, 'm²')}</dd></div>
             <div><dt>Most storeys</dt><dd>{measured(metrics?.storeys)}</dd></div>
           </dl>
+          <p className="field-note">Concept heights are measured above construction ground.</p>
           <div className="result-actions">
             <button type="button" onClick={showConcept}>View concept</button>
             <button type="button" onClick={showChecks}>Review checks</button>
           </div>
         </>
-      ) : <p className="result-empty">No checked concept found for this scenario.</p>}
-      <div className="envelope-note">
-        <div><strong>Modeled envelope</strong><small>Area upper bound {formatRange(envelope.areaUpperBoundM2, 'm²')}</small></div>
-        <button type="button" disabled={!envelope.slices.some((slice) => slice.allowed.length)} onClick={showEnvelope}>View envelope</button>
-      </div>
-      {(envelope.unsupported.length > 0 || warnings.length > 0) && (
+      ) : <div className="result-empty"><p>No checked concept found for this scenario.</p><p>Feasibility remains undetermined.</p></div>}
+      {(envelope.unsupported.length > 0 || otherWarnings.length > 0) && (
         <details className="result-limitations">
-          <summary>Model warnings and unsupported conditions ({envelope.unsupported.length + warnings.length})</summary>
-          <Issues issues={warnings} />
+          <summary>Model warnings and unsupported conditions ({envelope.unsupported.length + otherWarnings.length})</summary>
+          <Issues issues={otherWarnings} />
           <ul className="issues-list">
             {envelope.unsupported.map(({ ruleId, reason }, index) => <li key={`${ruleId}-${index}`}>
               {RULE_MATRIX[ruleId]?.title ?? ruleId}<small>{reason}</small>

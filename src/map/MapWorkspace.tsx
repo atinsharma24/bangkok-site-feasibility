@@ -26,6 +26,8 @@ interface MapWorkspaceProps {
   readonly focusRequest: number;
   readonly envelope?: Envelope;
   readonly concept?: Concept;
+  readonly roadStatus?: 'unavailable' | 'conditional';
+  readonly fixture: boolean;
   readonly onParcel: (parcel: GeoPolygon, action: 'draw' | 'edit') => void;
   readonly onEdge: (index: number) => void;
   readonly onInteraction: (interaction: Interaction) => void;
@@ -85,7 +87,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
   const [slice, setSlice] = useState<{ envelope: Envelope; index: number }>();
   const [feature, setFeature] = useState<{ properties: Partial<ContextProperties>; road: boolean }>();
   const { buildings, roads, retry } = useContextLayers();
-  const { coordinates, parcel, site, edgeIndex, view, isIllustrative, interaction, envelope, concept, focusRequest } = props;
+  const { coordinates, parcel, site, edgeIndex, view, isIllustrative, interaction, envelope, concept, focusRequest, roadStatus, fixture } = props;
   const reference = useMemo<LngLat>(() => {
     if (isIllustrative || !parcel.outer.length) return SITE_LOCATION;
     const point = boundsFor(parcel).getCenter();
@@ -178,7 +180,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
 
   useEffect(() => {
     if (!ready || !map.current || !isIllustrative || interaction !== 'idle') return;
-    const label = markerElement('site-location-marker', '313 Silom · approx.');
+    const label = markerElement('site-location-marker', '313 Silom · reported point');
     const location = new Marker({ element: label, anchor: 'left', offset: [-5, 0] }).setLngLat([...SITE_LOCATION]).addTo(map.current);
     return () => { location.remove(); };
   }, [ready, isIllustrative, interaction]);
@@ -297,7 +299,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
       instance.jumpTo({ center: [...center], zoom: isShortViewport(instance) ? 17.85 : 18.6 });
     } else {
       instance.fitBounds(boundsFor(target), {
-        padding: isShortViewport(instance) ? 80 : 150,
+        padding: Math.min(isShortViewport(instance) ? 80 : 150, Math.floor(instance.getContainer().clientWidth / 4)),
         maxZoom: 19,
         duration: 0,
       });
@@ -333,7 +335,10 @@ export function MapWorkspace(props: MapWorkspaceProps) {
               onClick={() => changeView(id)}>{label}</button>
           ))}
         </div>
-        <div className="map-location"><span>{reference[1].toFixed(6)}° N</span><span>{reference[0].toFixed(6)}° E</span></div>
+        <div className="map-location">
+          <span>{isIllustrative ? 'Approx.' : 'Parcel centre'}</span>
+          <span>{reference[1].toFixed(5)}° N</span><span>{reference[0].toFixed(5)}° E</span>
+        </div>
       </div>
 
       <div className="map-tools">
@@ -353,7 +358,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
         )}
         {view === 'envelope' && envelope && envelope.slices.length > 0 && interaction === 'idle' && (
           <label className="slice-picker">
-            <span>Height band</span>
+            <span>Height above construction ground</span>
             <select aria-label="Envelope height band" value={activeSlice}
               onChange={(event) => setSlice({ envelope, index: Number(event.target.value) })}>
               <option value={-1}>All slices</option>
@@ -393,6 +398,21 @@ export function MapWorkspace(props: MapWorkspaceProps) {
       )}
 
       <div className="map-bottom">
+        {roadStatus === 'unavailable' && (
+          <div className="map-screening-note" role="status">
+            <strong>Road setback and height unsupported</strong>
+            <span>Screening envelope unavailable</span>
+          </div>
+        )}
+        {view === 'envelope' && (
+          <div className="map-screening-note">
+            <strong>{fixture ? 'Fixture envelope' : 'Restricted low-rise screening envelope'}</strong>
+            {roadStatus === 'conditional' && <span>Road setback and height screening conditional</span>}
+          </div>
+        )}
+        {view !== 'envelope' && roadStatus === 'conditional' && (
+          <div className="map-screening-note">Road setback and height screening conditional</div>
+        )}
         {contextErrors.length > 0 && (
           <div className="context-alert" role="alert">
             <div><strong>Local map context unavailable</strong>
@@ -409,9 +429,10 @@ export function MapWorkspace(props: MapWorkspaceProps) {
           <summary>Map legend</summary>
           <div className="legend-content">
             <span><i className="legend-line parcel-swatch" /> {isIllustrative ? 'Illustrative parcel' : 'Surveyed parcel'}</span>
-            <span><i className="legend-line frontage-swatch" /> {isIllustrative ? 'Selected frontage / assumed ROW' : 'Documented ROW'}</span>
+            <span><i className="legend-line frontage-swatch" /> {roadStatus === 'unavailable' ? 'Selected edge · road alignment unavailable'
+              : isIllustrative ? 'Selected frontage / assumed ROW' : 'Documented ROW'}</span>
             <span><i className="legend-line grid-swatch" /> 100 m metric grid</span>
-            {view === 'envelope' && <span><i className="legend-line envelope-swatch" /> Modeled envelope slices</span>}
+            {view === 'envelope' && <span><i className="legend-line envelope-swatch" /> {fixture ? 'Fixture slices' : 'Low-rise screening slices'}</span>}
             {view === 'concept' && <span><i className="legend-line concept-swatch" /> Concept massing</span>}
             {hasContext && (
               <>

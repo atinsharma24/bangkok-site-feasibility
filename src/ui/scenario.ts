@@ -49,7 +49,9 @@ export function scenarioWidth(text: string): number | null {
 
 export function frontageGeometry(
   parcel: GeoPolygon, index: number, width: number | null, coordinates: Coordinates,
-): { edge: GeoSegment; near?: GeoSegment; far?: GeoSegment; center?: GeoSegment; lengthM: number } | null {
+): {
+  edge: GeoSegment; near?: GeoSegment; far?: GeoSegment; center?: GeoSegment; lengthM: number; unsupported?: string;
+} | null {
   const a = parcel.outer[index];
   const b = parcel.outer[(index + 1) % parcel.outer.length];
   if (!a || !b) return null;
@@ -59,20 +61,23 @@ export function frontageGeometry(
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const lengthM = Math.hypot(dx, dy);
-  const area = signedArea(parcel.outer.map(coordinates.toXY));
+  const vertices = parcel.outer.map(coordinates.toXY);
+  const area = signedArea(vertices);
   if (width === null || !Number.isFinite(lengthM) || lengthM <= 0 || !area) return { edge, lengthM };
 
   // Exterior is right of a CCW edge and left of a CW edge.
   const orientation = Math.sign(area);
+  // The straight road must lie outside the entire parcel. Allow for the
+  // millimetre geometry grid when comparing vertices to the frontage line.
+  if (vertices.some((p) => orientation * (dx * (p.y - start.y) - dy * (p.x - start.x)) / lengthM < -.002)) {
+    return { edge, lengthM, unsupported: 'The selected frontage is an inner edge. The straight alignment would cross the parcel or place it on the road side.' };
+  }
   const offset = ({ x, y }: XY, along: number, out: number) => coordinates.toLngLat({
     x: x + along * dx / lengthM + out * orientation * dy / lengthM,
     y: y + along * dy / lengthM - out * orientation * dx / lengthM,
   });
   // The straight scenario road covers lateral projections across the entire parcel.
-  const along = parcel.outer.map((point) => {
-    const p = coordinates.toXY(point);
-    return ((p.x - start.x) * dx + (p.y - start.y) * dy) / lengthM;
-  });
+  const along = vertices.map((p) => ((p.x - start.x) * dx + (p.y - start.y) * dy) / lengthM);
   const low = Math.min(0, ...along) - 30;
   const high = Math.max(lengthM, ...along) + 30;
   const line = (out: number): GeoSegment => ({ a: offset(start, low, out), b: offset(start, high, out) });
@@ -93,7 +98,7 @@ export function buildScenario(draft: ScenarioDraft, revision: number, coordinate
   const road = frontageGeometry(draft.parcel, draft.edgeIndex, width, coordinates);
   const alignment = (segment?: GeoSegment) => segment
     ? known(segment, 'illustrative', [], 'Straight line generated from the selected parcel edge and assumed width.')
-    : unknown('A finite road alignment could not be generated for this edge and width.');
+    : unknown(road?.unsupported ?? 'A finite road alignment could not be generated for this edge and width.');
   return {
     revision,
     scenario: 'illustrative',

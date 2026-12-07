@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { CONTRACT_VERSION, exact, type CheckReport, type CheckResult, type Concept, type ResultResponse, type XYPolygon } from '../../src/contracts';
-import { createCoordinates, BANGKOK_UI_PROJECTION } from '../../src/map/coordinates';
+import { CONTRACT_VERSION, exact, known, type CheckReport, type CheckResult, type Concept, type ResultResponse, type XYPolygon } from '../../src/contracts';
+import { createCoordinates, BANGKOK_UI_PROJECTION, parcelArea } from '../../src/map/coordinates';
 import { conceptFeatures, envelopeFeatures } from '../../src/map/features';
-import { checkedConcepts, conceptMetrics } from '../../src/ui/resultMetrics';
+import { PARAMS } from '../../src/rules/matrix';
+import {
+  candidateOutcome, checkedConcepts, conceptMetrics, nominalFarCeilingM2, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
+} from '../../src/ui/resultMetrics';
+import { buildScenario, demoDraft } from '../../src/ui/scenario';
+import { computeFeasibility } from '../../src/worker/computeFeasibility';
 
 const footprint: XYPolygon = {
   outer: [{ x: 0, y: 0 }, { x: 25, y: 0 }, { x: 25, y: 10 }, { x: 0, y: 10 }],
@@ -89,5 +94,54 @@ describe('result display adapter', () => {
     });
     expect(conceptFeatures(concept, coords).features.map(({ properties }) => properties))
       .toMatchObject([{ base: 0, height: 18, kind: 'occupied' }, { base: 18, height: 19, kind: 'parapet' }]);
+  });
+
+  it('matches the production envelope caps and calculates nominal FAR separately from them', () => {
+    const coords = createCoordinates(BANGKOK_UI_PROJECTION);
+    const site = buildScenario(demoDraft(coords), 0, coords)!;
+    const response = computeFeasibility({ type: 'compute', revision: 0, site });
+    if (response.type !== 'result') throw new Error(JSON.stringify(response));
+    const traced = parcelArea(site.parcel, coords);
+    expect(traced).toBeCloseTo(64 * 76, 4);
+    expect(nominalFarCeilingM2(traced)).toBeCloseTo(48_640, 3);
+    expect(nominalFarCeilingM2(1_230)).toBe(12_300);
+    expect(nominalFarCeilingM2(0)).toBeUndefined();
+    expect(SCREENING_HEIGHT_CAP_M).toBe(22);
+    expect(SCREENING_AREA_CAP_M2).toBe(9_995);
+    expect(response.envelope.slices.at(-1)?.topZ).toBe(SCREENING_HEIGHT_CAP_M);
+    expect(response.envelope.areaUpperBoundM2).toEqual(exact(SCREENING_AREA_CAP_M2));
+    expect(PARAMS.mr33.highRiseRoofDeckAtLeastM).toBe(23);
+    expect(PARAMS.mr33.extraLargeAreaAtLeastM2).toBe(10_000);
+    expect(candidateOutcome(response, checkedConcepts(response).length)).toEqual({
+      generatedAndChecked: 2, rejected: [], intended: 2,
+    });
+  });
+
+  it.each([[8, 1], [2, 0]] as const)('counts production layouts under a %s m scenario cap', (height, expected) => {
+    const coords = createCoordinates(BANGKOK_UI_PROJECTION);
+    const base = buildScenario(demoDraft(coords), 0, coords)!;
+    const site = { ...base, overlays: { ...base.overlays, caatMaxHeightM: known(exact(height), 'illustrative') } };
+    const response = computeFeasibility({ type: 'compute', revision: 0, site });
+    if (response.type !== 'result') throw new Error(JSON.stringify(response));
+    expect(response.concepts.map(({ kind }) => kind)).toEqual(expected === 1 ? ['broad-lower-block'] : []);
+    expect(candidateOutcome(response, checkedConcepts(response).length)).toEqual({
+      generatedAndChecked: expected, rejected: [], intended: 2,
+    });
+  });
+
+  it('counts real checker exclusions even when no concept remains available', () => {
+    const coords = createCoordinates(BANGKOK_UI_PROJECTION);
+    const base = buildScenario({ ...demoDraft(coords), use: 'office', rowWidth: '8' }, 0, coords)!;
+    const site = {
+      ...base, officeOperatingAreaM2: known(exact(11_000), 'illustrative'),
+      overlays: { ...base.overlays, massTransitStation500m: known('outside' as const, 'illustrative') },
+    };
+    const response = computeFeasibility({ type: 'compute', revision: 0, site });
+    if (response.type !== 'result') throw new Error(JSON.stringify(response));
+    expect(checkedConcepts(response)).toHaveLength(0);
+    const outcome = candidateOutcome(response, 0);
+    expect(outcome.generatedAndChecked).toBe(2);
+    expect(outcome.rejected).toHaveLength(2);
+    expect(outcome.rejected.every(({ message }) => message.includes('c5.office-large-operating-area-access'))).toBe(true);
   });
 });

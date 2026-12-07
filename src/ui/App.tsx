@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { CONTRACT_VERSION, type GeoPolygon, type LocalProjection, type UseType } from '../contracts';
 import { BANGKOK_UI_PROJECTION, createCoordinates, parcelArea, segmentLength } from '../map/coordinates';
 import { MapWorkspace, type Interaction, type MapView } from '../map/MapWorkspace';
+import { PARAMS } from '../rules/matrix';
 import { Evidence } from './Evidence';
 import type { FeasibilityWorkerFactory } from './feasibilityClient';
 import { formatNumber, formatRange } from './format';
 import { Checks, Issues, ResultSummary } from './Results';
-import { checkedConcepts } from './resultMetrics';
+import { candidateOutcome, checkedConcepts, nominalFarCeilingM2, roadScreening } from './resultMetrics';
 import {
   buildScenario, demoDraft, hasDocumentedEvidence, scenarioWidth, updatedFrontage, type DocumentedSite,
 } from './scenario';
@@ -60,10 +61,12 @@ export function App({
   const result = consistent ? response : undefined;
   const checked = useMemo(() => result ? checkedConcepts(result) : [], [result]);
   const selected = checked.find(({ concept }) => concept.id === conceptId) ?? checked[0];
-  const envelopeAvailable = !!result?.envelope.slices.some(({ allowed }) => allowed.length);
+  const road = editing || needsEdge ? undefined : roadScreening(site, result?.envelope);
+  const envelopeAvailable = road?.status !== 'unavailable' && !!result?.envelope.slices.some(({ allowed }) => allowed.length);
   const viewAvailable = view === 'concept' ? !!selected : view === 'envelope' ? envelopeAvailable : true;
   const displayedView = interaction === 'idle' && viewAvailable ? view : 'site';
   const traceArea = useMemo(() => parcelArea(parcel, coordinates), [parcel, coordinates]);
+  const nominalFar = nominalFarCeilingM2(traceArea);
 
   const advance = () => setRevision((value) => value + 1);
 
@@ -144,7 +147,7 @@ export function App({
   }
 
   useEffect(() => {
-    document.title = 'Bangkok Feasibility | Silom Site Study';
+    document.title = 'Bangkok Feasibility | Illustrative Silom Parcel';
   }, []);
 
   const status = editing ? 'Editing parcel'
@@ -163,8 +166,8 @@ export function App({
           <div><div className="brand-title">Bangkok Feasibility</div><div className="brand-caption">3D site screening</div></div>
         </div>
         <div className="workspace-location">
-          <h1>{isIllustrative ? '313 Silom Road' : 'Surveyed site'}</h1>
-          <p>{isIllustrative ? 'Bangkok, Thailand · Approximate property location' : 'Bangkok, Thailand · C-5-6'}</p>
+          <h1>{isIllustrative ? 'Illustrative parcel near 313 Silom Road' : 'Surveyed site'}</h1>
+          <p>{isIllustrative ? 'Bangkok, Thailand · Approximate reference location' : 'Bangkok, Thailand · C-5-6'}</p>
         </div>
         <div className="workspace-status">
           <span className="status-label"><i aria-hidden="true" /> Concept-stage conditional</span>
@@ -175,7 +178,8 @@ export function App({
       <div className="workspace-layout">
         <MapWorkspace coordinates={coordinates} parcel={parcel} site={site}
           isIllustrative={isIllustrative} edgeIndex={draft.edgeIndex} view={displayedView} interaction={interaction}
-          envelope={envelopeAvailable ? result!.envelope : undefined} concept={selected?.concept}
+          envelope={envelopeAvailable ? result?.envelope : undefined} concept={selected?.concept}
+          roadStatus={road?.status} fixture={!!fixtureLabel}
           focusRequest={focusRequest}
           onParcel={changeParcel} onEdge={changeEdge} onInteraction={changeInteraction} onView={setView} />
         <aside className="sidebar" aria-label="Feasibility panel">
@@ -187,6 +191,12 @@ export function App({
                 onKeyDown={(event) => tabKeyboard(event, index)}>{TAB_LABEL[id]}</button>
             ))}
           </div>
+          {road?.status === 'unavailable' && (
+            <div className="road-limitation" role="status">
+              <strong>Road setback and height unsupported</strong>
+              <p>{road.reason} Screening envelope unavailable.</p>
+            </div>
+          )}
           <div ref={sidebarContent} className="sidebar-scroll">
             <div id={`workspace-panel-${tab}`} role="tabpanel" aria-labelledby={`workspace-tab-${tab}`} tabIndex={0}>
               {tab === 'scenario' && (
@@ -215,7 +225,7 @@ export function App({
                   {isIllustrative && (
                     <div className="evidence-callout">
                       <strong>{draft.parcelProvenance === 'synthetic-fixture' ? 'Synthetic parcel & assumed ROW' : 'User-drawn parcel & assumed ROW'}</strong>
-                      <p>Cadastral boundaries, legal road alignments and zone membership are unverified.</p>
+                      <p>The appraisal provides an approximate location. This parcel, the assumed C-5-6 zoning and the editable road geometry are scenario inputs. Survey and zoning verification are pending.</p>
                     </div>
                   )}
                   <div className="form-section">
@@ -268,13 +278,18 @@ export function App({
                         : <p className="field-note" id="row-hint">ROW is the full boundary-to-boundary width, including sidewalks.</p>
                     )}
                     <div className="site-facts">
-                      <div><span>{isIllustrative ? 'Scenario zone' : 'Cited zone'}</span><strong>C-5-6</strong></div>
+                      <div><span>{isIllustrative ? 'Assumed zone' : 'Cited zone'}</span><strong>C-5-6</strong></div>
                       <div><span>Drawn area</span><strong>{traceArea > 0 ? `${formatNumber(traceArea, 0)} m²` : '—'}</strong></div>
+                    </div>
+                    <div className="nominal-far">
+                      <div><strong>Nominal C-5 FAR ceiling</strong><strong>{nominalFar === undefined ? '—' : `≈ ${formatNumber(nominalFar, 0)} m²`}</strong></div>
+                      <p>{PARAMS.c5.farMax}× traced site area. Conditional on zoning and site-area verification. Legal capacity requires separate review.</p>
                     </div>
                     {isIllustrative && <button type="button" className="reset-button" onClick={reset}>Reset example</button>}
                   </div>
                   {result ? (
                     <ResultSummary checked={checked} selected={selected} envelope={result.envelope} warnings={result.warnings}
+                      envelopeAvailable={envelopeAvailable} road={road} candidates={candidateOutcome(result, checked.length)} fixture={!!fixtureLabel}
                       onSelect={(id) => { setConceptId(id); setView('concept'); }}
                       showEnvelope={() => setView('envelope')} showConcept={() => setView('concept')} showChecks={reviewChecks} />
                   ) : (

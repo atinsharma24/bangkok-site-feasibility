@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerRequest, WorkerResponse } from '../../src/contracts';
 import { BANGKOK_UI_PROJECTION, createCoordinates } from '../../src/map/coordinates';
-import { createFeasibilityClient, type FeasibilityTransport } from '../../src/ui/feasibilityClient';
+import { createFeasibilityClient, FEASIBILITY_TIMEOUT_MS, type FeasibilityTransport } from '../../src/ui/feasibilityClient';
 import { buildScenario, demoDraft } from '../../src/ui/scenario';
 
 function setup() {
@@ -72,5 +72,67 @@ describe('latest-only worker client', () => {
     expect(failure).toHaveBeenCalledExactlyOnceWith('worker crashed');
     expect(transport.dispose).toHaveBeenCalledTimes(1);
     expect(display).not.toHaveBeenCalled();
+  });
+});
+
+describe('worker response deadline', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('terminates a hung worker, drops its queued and late results, and can retry on a fresh transport', () => {
+    const previous = setup();
+    previous.client.submit(previous.request(1));
+    previous.client.submit(previous.request(2));
+    vi.advanceTimersByTime(FEASIBILITY_TIMEOUT_MS);
+    expect(previous.failure).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('timed out'));
+    expect(previous.transport.dispose).toHaveBeenCalledOnce();
+    expect(previous.transport.send).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    previous.client.dispose();
+
+    const retry = setup();
+    retry.client.submit(retry.request(2));
+    previous.respond(1);
+    previous.respond(2);
+    expect(previous.display).not.toHaveBeenCalled();
+    expect(retry.display).not.toHaveBeenCalled();
+    retry.respond(2);
+    expect(retry.display).toHaveBeenCalledOnce();
+    expect(retry.failure).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    retry.client.dispose();
+  });
+
+  it('clears only the completed revision deadline and gives the newest queued request its own deadline', () => {
+    const { client, failure, display, request, respond } = setup();
+    client.submit(request(1));
+    client.submit(request(2));
+    vi.advanceTimersByTime(FEASIBILITY_TIMEOUT_MS - 1);
+    respond(1);
+    vi.advanceTimersByTime(1);
+    expect(failure).not.toHaveBeenCalled();
+    expect(display).not.toHaveBeenCalled();
+    respond(1);
+    expect(vi.getTimerCount()).toBe(1);
+    respond(2);
+    expect(display).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revision: 2 }));
+    expect(vi.getTimerCount()).toBe(0);
+    client.dispose();
+  });
+
+  it('clears the in-flight deadline on transport failure or disposal', () => {
+    const failed = setup();
+    failed.client.submit(failed.request(1));
+    failed.fail('worker stopped');
+    expect(vi.getTimerCount()).toBe(0);
+
+    const disposed = setup();
+    disposed.client.submit(disposed.request(1));
+    disposed.client.invalidate(2);
+    disposed.client.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(FEASIBILITY_TIMEOUT_MS);
+    expect(failed.failure).toHaveBeenCalledExactlyOnceWith('worker stopped');
+    expect(disposed.failure).not.toHaveBeenCalled();
   });
 });
