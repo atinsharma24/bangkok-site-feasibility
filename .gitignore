@@ -11,3 +11,4 @@ test-results/
 transcripts/
 ops/
 *.log
+*.tsbuildinfo
