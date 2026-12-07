@@ -2,10 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { buildEnvelope } from '../../src/geometry';
 import { generateConcepts } from '../../src/designs';
 import { checkConcept } from '../../src/checker';
+import { readRegion, within } from '../../src/checker/geometry';
 import { exact } from '../../src/contracts/coords';
 import { known } from '../../src/contracts/evidence';
 import type { CheckReport } from '../../src/contracts/check';
 import type { SiteInput } from '../../src/contracts/site';
+import { BANGKOK_PROJECTION } from '../../src/geometry/projection';
+import { createCoordinates } from '../../src/map/coordinates';
+import { buildScenario } from '../../src/ui/scenario';
+import { computeFeasibility } from '../../src/worker/computeFeasibility';
+import { rectangle, singleStorey } from '../checker/fixtures';
 import { fixture, fixtureRoad, normalized, geoRing, box, missing, segment } from '../geometry/fixtures';
 
 /**
@@ -26,6 +32,12 @@ function scenario(over: Partial<SiteInput> = {}): SiteInput {
 }
 
 const MR55 = ['mr55.road-setback', 'mr55.road-height', 'mr55.open-space-largest-floor'] as const;
+// The notch between x=22 and x=42 ends at y=10. Edge 0 is the exterior
+// frontage at y=0, while edge 4 is the inside of the notch.
+const recessedParcel = {
+  outer: geoRing([[0, 0], [64, 0], [64, 44], [42, 44], [42, 10], [22, 10], [22, 44], [0, 44]]),
+  holes: [],
+};
 
 function expectMr55Evaluated(report: CheckReport) {
   for (const id of MR55) {
@@ -42,7 +54,6 @@ describe('producer / independent checker cross-check', () => {
     expect(concepts).toHaveLength(2);
     for (const concept of concepts) {
       const report = checkConcept(site, concept);
-      console.log(JSON.stringify({use, kind: concept.kind, gfa: concept.producerSummary.countedAreaM2, modeled: report.overall.modeledChecksPass, failures: report.results.filter(r => r.status === 'fail'), unresolved: report.results.filter(r => r.status === 'conditional' || r.status === 'unknown').map(r => ({id:r.ruleId,status:r.status,reasons:r.reasons}))}));
       expect(report.overall.failing).toEqual([]);
       expect(report.overall.modeledChecksPass).toBe(true);
       expect(report.overall.status).toBe('conditional');
@@ -55,7 +66,6 @@ describe('producer / independent checker cross-check', () => {
     expect(concepts).toHaveLength(2);
     for (const concept of concepts) {
       const report = checkConcept(site, concept);
-      console.log(JSON.stringify({ kind:concept.kind, modeled:report.overall.modeledChecksPass, failures:report.results.filter(r=>r.status==='fail'), open:report.overall.open }));
       expect(report.overall.failing).toEqual([]);
       expect(report.overall.modeledChecksPass).toBe(true);
       expectMr55Evaluated(report);
@@ -91,5 +101,82 @@ describe('producer / independent checker cross-check', () => {
       }
     }
     expect(envelope.exclusions).toContainEqual(expect.objectContaining({ ruleId: 'mr55.road-height', baseZ: 14 }));
+  });
+
+  it('clips the height band below a concave recess and rejects a proposal above the controlling road plane', () => {
+    const input = scenario({
+      parcel: recessedParcel,
+      frontageRoad: fixtureRoad({
+        nearBoundary: known(segment(-15, 0, 79, 0), 'illustrative'),
+        farBoundary: known(segment(-15, -5, 79, -5), 'illustrative'),
+        centreline: known(segment(-15, -2.5, 79, -2.5), 'illustrative'),
+        rowWidthM: known(exact(5), 'illustrative'),
+        roadDatumZ: known(exact(3), 'illustrative'),
+      }),
+    });
+    const response = computeFeasibility({ type: 'compute', revision: input.revision, site: input });
+    if (response.type !== 'result') throw new Error(JSON.stringify(response));
+    expect(response.concepts.map(({ kind }) => kind)).toEqual(['broad-lower-block', 'stepped-block']);
+    response.reports.forEach(expectMr55Evaluated);
+
+    // The 22 m band meets MR55 at y=6 because 2 × (6 − (−5)) = 22.
+    // The 3 m private clearance at the inner edge leaves a strip below y=7.
+    const top = response.envelope.slices.at(-1)!;
+    expect(top.topZ).toBe(22);
+    const lower = response.envelope.slices.find(({ topZ }) => topZ === 20)!;
+    const probe = readRegion([rectangle(25, 5.25, 39, 6.5)], 'probe below the recess');
+    expect(within(probe, readRegion(lower.allowed, '20 m band'))).toBe(true);
+    const topRegion = readRegion(top.allowed, '22 m band');
+    expect(within(probe, topRegion)).toBe(false);
+    expect(within(readRegion([rectangle(25, 6.25, 39, 6.5)], 'retained strip'), topRegion)).toBe(true);
+    expect(response.envelope.exclusions).toContainEqual(
+      expect.objectContaining({ ruleId: 'mr55.road-height', baseZ: 20 }),
+    );
+
+    // This independently sized 14 × 1.5 m plate fits below the recess.
+    // Its front at y=5 gives 20 m under MR55 and 23 m under BMA (+3 m road datum).
+    const site = normalized(input);
+    const plate = rectangle(25, 5, 39, 6.5);
+    for (const height of [19, 21]) {
+      const report = checkConcept(site, {
+        id: `concave-height-${height}`, kind: 'broad-lower-block', revision: site.revision,
+        inputHash: site.inputHash, use: 'condo',
+        buildings: [singleStorey(plate, height)],
+        ground: { hardscape: [], planting: [rectangle(0, 0, 20, 44), rectangle(44, 0, 64, 44)], access: [] },
+        producerSummary: { countedAreaM2: 21, roofedProjectionM2: 21, plantingM2: 1760 },
+      });
+      expect(report.results).toContainEqual(expect.objectContaining({
+        ruleId: 'bma.road-height', status: 'pass', actual: exact(height), limit: exact(23),
+        producedBy: 'independent-checker',
+      }));
+      expect(report.results).toContainEqual(expect.objectContaining({
+        ruleId: 'mr55.road-height', status: height === 19 ? 'pass' : 'fail',
+        actual: exact(height), limit: exact(20), margin: 20 - height, producedBy: 'independent-checker',
+      }));
+      expect(report.overall.failing).toEqual(height === 19 ? [] : ['mr55.road-height']);
+    }
+  });
+
+  it('leaves road height unknown when the selected inner edge crosses the parcel', () => {
+    const input = buildScenario({
+      parcel: recessedParcel, parcelProvenance: 'synthetic-fixture', edgeIndex: 4, rowWidth: '5', use: 'condo',
+    }, 1, createCoordinates(BANGKOK_PROJECTION));
+    if (!input) throw new Error('Expected an illustrative scenario');
+    const response = computeFeasibility({ type: 'compute', revision: input.revision, site: input });
+    if (response.type !== 'result') throw new Error(JSON.stringify(response));
+    expect(response.reports).not.toHaveLength(0);
+    for (const ruleId of ['bma.road-height', 'mr55.road-height']) {
+      expect(response.envelope.unsupported).toContainEqual(expect.objectContaining({
+        ruleId, reason: expect.stringContaining('single inward side'),
+      }));
+      expect(response.envelope.exclusions.some(exclusion => exclusion.ruleId === ruleId)).toBe(false);
+      for (const report of response.reports) {
+        expect(report.results).toContainEqual(expect.objectContaining({
+          ruleId, status: 'unknown',
+          reasons: expect.arrayContaining([expect.stringContaining('one signed parcel side')]),
+          producedBy: 'independent-checker',
+        }));
+      }
+    }
   });
 });
