@@ -33,6 +33,8 @@ MR55 results come from the independent checker (`src/checker/road.ts`, `src/chec
 ## Coverage statement
 `summarize()` now always adds: "Not all applicable regulations are covered; legal verification is incomplete." The overall status remains at best `conditional`.
 
-## Producer and UI implications (not edited here, owned elsewhere)
+## Producer and UI implications at the time of this decision
+
+The notes below record the implementation when this decision was written. The production worker and envelope later incorporated MR55 road screening. See the [current screening ADR](0004-low-rise-screening-and-checker.md).
 - `src/geometry/envelope.ts` still marks `mr55.*` as unsupported. It shapes only for BMA §49 (datum = road datum) and §50 (`'triggered'`). If the road datum is **above** constructed ground, MR55 §44 (datum 0) is stricter than the envelope, so generated concepts can fail it in the checker. The producer should use `min(roadDatum, 0)`.
 - The UI should show the open and unknown rule list and the coverage statement. The UI was not changed in this task.
