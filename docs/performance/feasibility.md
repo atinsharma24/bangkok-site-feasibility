@@ -41,3 +41,34 @@ Times are **p50 / p95** in milliseconds.
 | `stress` | 0.216 / 0.355 | 185.785 / 188.739 | 79.123 / 82.781 | 80.666 / 81.614 | 345.970 / 351.874 |
 
 The default and 12-vertex fixtures met both targets. The stress fixture met the generation target and missed the envelope target at 188.739 ms p95. The gate therefore exited with status 1. These results describe this machine, runtime and fixture set.
+
+## Clipped-ring validation at `1be9183`
+
+A Node CPU profile of the baseline benchmark put 7,019 of 7,446 envelope samples (94.3%) in validation of the clipping output. Boundary-clearance capsules are constructed before the band loop. Within the loop, a road slab that already contains the allowed region can skip clipping. The expensive work was testing segment pairs in the rings produced by the remaining difference and intersection operations, including the checks between shells and holes.
+
+The validator sorts edges by their minimum grid x coordinate and reuses each ring's endpoint bounds for self-intersection and shell/hole checks within the clip. Disjoint bounds rule out an intersection. Touching bounds proceed to the existing integer segment predicate when both axes overlap. The validator also checks adjacent backtracking, signed area, strict hole containment and hole overlap. This preserves the clipping sequence, conservative margins and per-rule exclusions. The scan can still examine quadratically many pairs when many edges span the same x interval. [Region clipping](../../src/geometry/regions.ts)
+
+### Gate results
+
+Ran `node scripts/benchmarks/feasibility.mjs --gate` with 10 warmups and 50 samples per scenario. The baseline began at `2026-12-07T21:41:00.528Z`. The final working-tree run began at `2026-12-07T21:48:27.597Z` and took 12.52 seconds wall time. Both ran on Apple M4, 10 logical CPUs, 16 GiB RAM, Darwin 27.2.0 arm64, Node v26.13.0, V8 14.6.202.34-node.40 and Vite 8.4.1.
+
+Times are **p50 / p95** in milliseconds.
+
+| Scenario | Version | Normalize | Envelope | Generate | Check | Total compute |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `default-ui` | Baseline | 0.129 / 0.236 | 0.241 / 0.311 | 0.673 / 0.730 | 9.601 / 9.974 | 10.654 / 11.124 |
+| `default-ui` | Optimized | 0.127 / 0.231 | 0.228 / 0.277 | 0.697 / 0.785 | 9.523 / 9.679 | 10.585 / 10.785 |
+| `concave-12` | Baseline | 0.120 / 0.219 | 2.650 / 2.764 | 4.640 / 5.007 | 19.142 / 19.678 | 26.591 / 27.250 |
+| `concave-12` | Optimized | 0.122 / 0.221 | 1.007 / 1.124 | 4.581 / 4.837 | 18.765 / 19.221 | 24.460 / 25.156 |
+| `stress` | Baseline | 0.229 / 0.362 | 183.992 / 189.538 | 79.173 / 83.126 | 80.898 / 83.808 | 344.460 / 354.589 |
+| `stress` | Optimized | 0.228 / 0.354 | 9.916 / 11.019 | 78.939 / 81.504 | 80.092 / 80.991 | 169.488 / 172.771 |
+
+The baseline exited with status 1 because the stress envelope exceeded 100 ms p95. The optimized run exited with status 0 and met the 100 ms envelope and 500 ms generation targets on all three fixtures. The stress envelope p95 fell by 94.2% from the fresh baseline. A separate optimized gate run also passed at 10.528 ms stress envelope p95 and 12.75 seconds wall time.
+
+### Geometry verification
+
+An in-memory Vite comparison loaded the geometry modules from `git show 1be9183:<path>` and ran the production worker against the fixtures constructed by the benchmark. The complete results after removing timing fields were deeply equal at three revisions per fixture. This compared every slice and exclusion vertex, ring and polygon order, evidence status, generated concept and independent check report.
+
+The same comparison matched 120 seeded parcels with rotated concavities, holes, varied road extents, datum and width intervals, and missing evidence across 897 bands and 815 exclusions. It also matched all 1,000 seeded integer difference and intersection results, including 98 flagged degeneracies. Permanent regressions cover point tangencies, 1 mm gaps, geometry under input ordering changes, the area and rule attribution of a known height cut, and two independently checked proposals on the same split parcel. [Topology tests](../../tests/geometry/topology.test.ts) [Integration tests](../../tests/integration/cross-check.test.ts)
+
+`npm run check` passed typechecking, all 224 automated tests and the production build. `git diff --check` passed. Browser testing is tracked separately.

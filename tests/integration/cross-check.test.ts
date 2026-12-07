@@ -3,7 +3,7 @@ import { buildEnvelope } from '../../src/geometry';
 import { generateConcepts } from '../../src/designs';
 import { checkConcept } from '../../src/checker';
 import { readRegion, within } from '../../src/checker/geometry';
-import { exact } from '../../src/contracts/coords';
+import { exact, type XYMultiPolygon } from '../../src/contracts/coords';
 import { known } from '../../src/contracts/evidence';
 import type { CheckReport } from '../../src/contracts/check';
 import type { SiteInput } from '../../src/contracts/site';
@@ -12,7 +12,7 @@ import { createCoordinates } from '../../src/map/coordinates';
 import { buildScenario } from '../../src/ui/scenario';
 import { computeFeasibility } from '../../src/worker/computeFeasibility';
 import { rectangle, singleStorey } from '../checker/fixtures';
-import { fixture, fixtureRoad, normalized, geoRing, box, missing, segment } from '../geometry/fixtures';
+import { fixture, fixtureRoad, normalized, geoRing, box, missing, segment, signedArea } from '../geometry/fixtures';
 
 /**
  * Explicit SYNTHETIC scenario evidence (grade 'illustrative'); none of it is a
@@ -154,6 +154,86 @@ describe('producer / independent checker cross-check', () => {
         actual: exact(height), limit: exact(20), margin: 20 - height, producedBy: 'independent-checker',
       }));
       expect(report.overall.failing).toEqual(height === 19 ? [] : ['mr55.road-height']);
+    }
+  });
+
+  it('keeps finite setbacks, exclusions and area across height bands on a split parcel with holes', () => {
+    const parcel = {
+      outer: geoRing([
+        [0, 0], [30, 0], [30, 11], [44, 11], [44, 0], [80, 0], [80, 40], [67, 40],
+        [67, 29], [60, 29], [60, 40], [44, 40], [44, 15], [30, 15], [30, 40], [0, 40],
+      ]),
+      holes: [box(10, 12, 13, 15), box(52, 18, 55, 21), box(67, 7, 69, 10)],
+    };
+    const frontageRoad = fixtureRoad({
+      nearBoundary: known(segment(-10, 0, 90, 0), 'primary'),
+      farBoundary: known(segment(5, -6, 75, -6), 'primary'),
+      centreline: known(segment(-10, -4, 90, -4), 'primary'),
+      roadDatumZ: known({ min: -4, max: 1.5 }, 'primary'),
+      rowWidthM: known({ min: 8, max: 12 }, 'primary'),
+      publicStatus: known('public', 'primary'),
+    });
+    const site = normalized(scenario({ parcel, frontageRoad }));
+    const envelope = buildEnvelope(site);
+    const reversed = buildEnvelope(normalized(scenario({
+      parcel: { outer: [...parcel.outer].reverse(), holes: [...parcel.holes].reverse() },
+      frontageRoad: { ...frontageRoad, farBoundary: known(segment(75, -6, 5, -6), 'primary') },
+    })));
+    const tops = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22];
+    expect(envelope.slices.map(slice => slice.topZ)).toEqual(tops);
+    expect(envelope.computationalMarginM).toBe(0.038);
+    for (const [i, { topZ, allowed }] of envelope.slices.entries()) {
+      const alternate = reversed.slices[i]!.allowed;
+      expect(alternate).toHaveLength(allowed.length);
+      expect(alternate).toEqual(expect.arrayContaining([...allowed]));
+      // Two 3.032 m private buffers close the 4 m neck. The low right
+      // hole opens into the cut at y=4.038 m in the 16 m band.
+      expect(allowed.map(polygon => polygon.holes.length).sort()).toEqual(topZ <= 14 ? [1, 2] : [1, 1]);
+      const vertices = allowed.flatMap(polygon => polygon.outer);
+      expect(Math.min(...vertices.map(p => p.x))).toBe(5.038);
+      expect(Math.max(...vertices.map(p => p.x))).toBe(74.962);
+      // Centreline setback at y=-4+6 with 37 mm allowance; height plane
+      // at y=(topZ+4)/2-6 with 38 mm allowance.
+      expect(Math.min(...vertices.map(p => p.y))).toBeCloseTo(Math.max(2.037, topZ / 2 - 4 + 0.038), 6);
+    }
+
+    expect(envelope.unsupported).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ruleId: 'bma.road-setback', reason: expect.stringContaining('spans §50 branches') }),
+      expect.objectContaining({ ruleId: 'bma.road-height', reason: expect.stringContaining('perpendicular extent') }),
+    ]));
+    const heightExclusions = envelope.exclusions.filter(cut => cut.ruleId === 'bma.road-height');
+    expect(heightExclusions.map(cut => cut.baseZ)).toEqual([0, 10, 12, 14, 16, 18, 20]);
+    expect(heightExclusions.every(cut => cut.topZ === 22)).toBe(true);
+    const area = (region: XYMultiPolygon) => region.reduce((sum, { outer, holes }) => (
+      sum + signedArea(outer) + holes.reduce((holeSum, hole) => holeSum + signedArea(hole), 0)
+    ), 0);
+    // The 12–14 m cut removes a straight 1 m strip below all three holes.
+    const stripArea = (30 - 3.032 - 5.038) + (74.962 - 44 - 3.032);
+    const band = (topZ: number) => envelope.slices.find(slice => slice.topZ === topZ)!.allowed;
+    expect(area(band(12)) - area(band(14))).toBeCloseTo(stripArea, 6);
+    expect(area(heightExclusions.find(cut => cut.baseZ === 12)!.region)).toBeCloseTo(stripArea, 6);
+
+    const top = readRegion(band(22), '22 m band');
+    for (const [y, fits] of [[8, true], [4, false]] as const) {
+      const plate = rectangle(18, y, 24, y + 2);
+      expect(within(readRegion([plate], 'proposal'), top)).toBe(fits);
+      const report = checkConcept(site, {
+        id: `finite-road-${y}`, kind: 'broad-lower-block', revision: site.revision,
+        inputHash: site.inputHash, use: 'condo',
+        buildings: [singleStorey(plate, 22)],
+        ground: {
+          hardscape: [], access: [],
+          planting: [rectangle(0, 16, 30, 40), rectangle(44, 0, 67, 17), rectangle(44, 25, 60, 40)],
+        },
+        producerSummary: { countedAreaM2: 12, roofedProjectionM2: 12, plantingM2: 1351 },
+      });
+      expect(report.overall.status).toBe(fits ? 'conditional' : 'fail');
+      expect(report.overall.failing).toEqual(fits ? [] : ['bma.road-height', 'mr55.road-height']);
+      for (const ruleId of ['bma.road-height', 'mr55.road-height']) {
+        expect(report.results).toContainEqual(expect.objectContaining({
+          ruleId, status: fits ? 'pass' : 'fail', producedBy: 'independent-checker',
+        }));
+      }
     }
   });
 

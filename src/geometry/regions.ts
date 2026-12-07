@@ -5,7 +5,7 @@ import {
 import type { XYMultiPolygon, XYPolygon } from '../contracts/coords';
 import { toMetres, toMm } from './projection';
 import {
-  canonicalRing, comparePoint, compareRing, hasSelfIntersection, orient, ringsOverlap, signedArea2, strictlyEncloses,
+  canonicalRing, comparePoint, compareRing, locate, orient, segmentsMeet, signedArea2,
   type PolygonMm,
 } from './topology';
 
@@ -27,8 +27,78 @@ function flatten(polygons: readonly PolygonMm[]): Paths64 {
   return polygons.flatMap(({ outer, holes }) => [outer, ...holes]);
 }
 
-function isSimple(ring: Path64): boolean {
-  return ring.length >= 3 && signedArea2(ring) !== 0n && !hasSelfIntersection(ring);
+interface RingEdge {
+  readonly a: Point64;
+  readonly b: Point64;
+  readonly index: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+}
+
+function sortedEdges(ring: Path64): RingEdge[] {
+  return ring.map((a, index) => {
+    const b = ring[(index + 1) % ring.length]!;
+    return {
+      a, b, index,
+      minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x),
+      minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y),
+    };
+  }).sort((a, b) => a.minX - b.minX);
+}
+
+function edgesMeet(a: RingEdge, b: RingEdge): boolean {
+  return a.minY <= b.maxY && b.minY <= a.maxY && segmentsMeet(a.a, a.b, b.a, b.b);
+}
+
+function isSimple(ring: Path64, edges: readonly RingEdge[]): boolean {
+  if (ring.length < 3 || signedArea2(ring) === 0n) return false;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    const c = ring[(i + 2) % ring.length]!;
+    // On a line, lexicographic direction detects backtracking or a zero edge.
+    if (orient(a, b, c) === 0 && comparePoint(a, b) * comparePoint(b, c) <= 0) return false;
+  }
+  for (const [i, edge] of edges.entries()) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const other = edges[j]!;
+      if (other.minX > edge.maxX) break;
+      const separation = Math.abs(edge.index - other.index);
+      if (separation !== 1 && separation !== edges.length - 1 && edgesMeet(edge, other)) return false;
+    }
+  }
+  return true;
+}
+
+function ringsMeet(a: readonly RingEdge[], b: readonly RingEdge[]): boolean {
+  let start = 0;
+  for (const edge of a) {
+    while (start < b.length && b[start]!.maxX < edge.minX) start++;
+    for (let j = start; j < b.length; j++) {
+      const other = b[j]!;
+      if (other.minX > edge.maxX) break;
+      if (other.maxX >= edge.minX && edgesMeet(edge, other)) return true;
+    }
+  }
+  return false;
+}
+
+function hasStrictTopology(outer: Path64, holes: readonly Path64[]): boolean {
+  // Use closed integer bounds to reject disjoint edge pairs before the exact
+  // segment test. Equal bounds still need checking for touching or overlap.
+  const boundary = sortedEdges(outer);
+  if (!isSimple(outer, boundary)) return false;
+  const accepted: { ring: Path64; edges: RingEdge[] }[] = [];
+  for (const ring of holes) {
+    const edges = sortedEdges(ring);
+    if (!isSimple(ring, edges) || locate(ring[0]!, outer) !== 'inside' || ringsMeet(boundary, edges)) return false;
+    if (accepted.some(other => ringsMeet(other.edges, edges) || locate(ring[0]!, other.ring) === 'inside'
+      || locate(other.ring[0]!, ring) === 'inside')) return false;
+    accepted.push({ ring, edges });
+  }
+  return true;
 }
 
 export interface ClippedRegion {
@@ -56,8 +126,7 @@ export function clipRegion(
     const outer = shell.poly!;
     const holes: Path64[] = [];
     for (let i = 0; i < shell.count; i++) holes.push(shell.child(i).poly!);
-    if (isSimple(outer) && holes.every((hole, i) => isSimple(hole) && strictlyEncloses(outer, hole)
-      && holes.slice(0, i).every(other => !ringsOverlap(other, hole)))) {
+    if (hasStrictTopology(outer, holes)) {
       polygons.push({ outer: canonicalRing(outer, true), holes: holes.map(hole => canonicalRing(hole, false)).sort(compareRing) });
     } else {
       // Keep the contract's strict hole topology. In particular, never fill
