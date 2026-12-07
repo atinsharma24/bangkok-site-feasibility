@@ -6,7 +6,7 @@ import { exact } from '../../src/contracts/coords';
 import { known } from '../../src/contracts/evidence';
 import type { CheckReport } from '../../src/contracts/check';
 import type { SiteInput } from '../../src/contracts/site';
-import { fixture, normalized, geoRing, box, missing } from '../geometry/fixtures';
+import { fixture, fixtureRoad, normalized, geoRing, box, missing, segment } from '../geometry/fixtures';
 
 /**
  * Explicit SYNTHETIC scenario evidence (grade 'illustrative'); none of it is a
@@ -60,5 +60,36 @@ describe('producer / independent checker cross-check', () => {
       expect(report.overall.modeledChecksPass).toBe(true);
       expectMr55Evaluated(report);
     }
+  });
+
+  it('checks both generated options when the elevated road gives a looser BMA height limit', () => {
+    const site = normalized(scenario({
+      use: 'office',
+      parcel: { outer: box(0, 0, 48, 12), holes: [] },
+      frontageRoad: fixtureRoad({
+        farBoundary: known(segment(-15, -5, 65, -5), 'illustrative'),
+        centreline: known(segment(-15, -4.5, 65, -4.5), 'illustrative'),
+        rowWidthM: known(exact(5), 'illustrative'),
+        roadDatumZ: known(exact(3), 'illustrative'),
+      }),
+    }));
+    const envelope = buildEnvelope(site);
+    const concepts = generateConcepts(site, envelope);
+    expect(concepts).toHaveLength(2);
+    for (const concept of concepts) {
+      const report = checkConcept(site, concept);
+      expect(report.overall.failing).toEqual([]);
+      expect(report.overall.modeledChecksPass).toBe(true);
+      expect(report.overall.status).toBe('conditional');
+      expectMr55Evaluated(report);
+      for (const building of concept.buildings) {
+        for (const mass of building.masses) {
+          for (const { outer } of mass.footprint) {
+            for (const { y } of outer) expect(mass.topZ).toBeLessThan(2 * (y + 5));
+          }
+        }
+      }
+    }
+    expect(envelope.exclusions).toContainEqual(expect.objectContaining({ ruleId: 'mr55.road-height', baseZ: 14 }));
   });
 });

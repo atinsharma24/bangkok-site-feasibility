@@ -4,7 +4,9 @@ import type { Range } from '../contracts/coords';
 import type { Evidenced } from '../contracts/evidence';
 import type { RuleId } from '../contracts/ruleIds';
 import type { NormalizedSite } from '../contracts/site';
-import { bmaClearRingWidthM, bmaRoadSetback } from '../rules/evaluate';
+import {
+  bmaClearRingWidthM, bmaRoadSetback, mr55RoadHeightDatumZ, mr55RoadSetback, type SetbackRequirement,
+} from '../rules/evaluate';
 import { PARAMS } from '../rules/matrix';
 import { normalizationWarnings } from './normalize';
 import { MM_PER_M } from './projection';
@@ -71,9 +73,6 @@ function recordEvidenceGaps(site: NormalizedSite, add: AddUnsupported): void {
   }
   add('bma.roadside-access', 'Façade or access width, continuity and connection to the public way need separate evaluation.');
   add('bma.private-side-openings', 'The model reserves 3 m at private edges without assuming an opening layout or low-building relief.');
-  add('mr55.road-setback', 'MR55 §41 dimensions are unavailable in the rule matrix.');
-  add('mr55.road-height', 'MR55 §§44–46 dimensions are unavailable in the rule matrix.');
-  add('mr55.open-space-largest-floor', 'MR55 §33 percentages are unavailable in the rule matrix.');
 }
 
 type RoadFrames = Record<typeof ROAD_ALIGNMENT_KEYS[number], ReturnType<typeof roadFrame>>;
@@ -179,6 +178,12 @@ export function buildEnvelope(site: NormalizedSite): Envelope {
 
   const parcel = polygonToMm(site.parcel);
   const frames = prepareRoad(site, parcel);
+  const additional = site.input.additionalRoadFrontage;
+  const modelMr55Road = additional.state === 'unknown' || additional.value === 'none';
+  if (additional.state === 'unknown' || additional.value === 'present') {
+    add('mr55.road-height', 'MR55 §44 screening assumes one public frontage. MR55 §§45–46 for two roads and corners require separate review.');
+    add('mr55.road-setback', 'MR55 §41 screening needs the legal alignment of each applicable frontage.');
+  }
   const caat = site.input.overlays.caatMaxHeightM;
   const capZ = caat.state === 'known' && caat.grade !== 'unverified'
     ? Math.min(HEIGHT_CAP_M, caat.value.min) : HEIGHT_CAP_M;
@@ -225,37 +230,63 @@ export function buildEnvelope(site: NormalizedSite): Envelope {
       return safe;
     }
 
-    const row = site.road.rowWidthM;
-    if (row.state === 'unknown') add('bma.road-setback', row.reason);
-    else if (row.grade === 'unverified') add('bma.road-setback', 'The legal ROW width is unverified.');
-    else {
-      if (row.grade !== 'primary') add('bma.road-setback', `Legal ROW width is graded ${row.grade}.`);
-      const setback = bmaRoadSetback(row.value, 'triggered');
+    function applySetback(
+      region: PolygonMm[], ruleId: RuleId, requirement: (width: Range) => SetbackRequirement,
+    ): PolygonMm[] {
+      const row = site.road.rowWidthM;
+      if (row.state === 'unknown') {
+        add(ruleId, row.reason);
+        return region;
+      }
+      if (row.grade === 'unverified') {
+        add(ruleId, 'The legal ROW width is unverified.');
+        return region;
+      }
+      if (row.grade !== 'primary') add(ruleId, `Legal ROW width is graded ${row.grade}.`);
+      const setback = requirement(row.value);
       const branches = setback.state === 'determined' ? [setback.requirement]
         : setback.state === 'conditional' ? setback.branches : [];
-      if (setback.state !== 'determined') add('bma.road-setback', setback.reason);
+      if (setback.state !== 'determined') add(ruleId, setback.reason);
       const distances = new Map<'nearBoundary' | 'centreline', number>();
       for (const branch of branches) {
         const key = branch.reference === 'near-boundary' ? 'nearBoundary' : 'centreline';
         distances.set(key, Math.max(distances.get(key) ?? 0, branch.distanceM.max));
       }
+      let remaining = region;
       for (const [key, distance] of distances) {
-        const frame = getFrame(frames, key, 'bma.road-setback', site, add);
-        if (frame) allowed = applyRoad(allowed, frame, distance, 'bma.road-setback', 0);
+        const frame = getFrame(frames, key, ruleId, site, add);
+        if (frame) remaining = applyRoad(remaining, frame, distance, ruleId, 0);
       }
+      return remaining;
+    }
+
+    allowed = applySetback(allowed, 'bma.road-setback', width => bmaRoadSetback(width, 'triggered'));
+    if (modelMr55Road) {
+      // The envelope has no building classification. Reserve the adverse distance for each possible reference.
+      allowed = applySetback(allowed, 'mr55.road-setback', width => mr55RoadSetback(width, 'indeterminate'));
     }
 
     const far = getFrame(frames, 'farBoundary', 'bma.road-height', site, add);
     const datum = site.road.roadDatumZ;
-    if (datum.state === 'unknown') add('bma.road-height', datum.reason);
-    else if (datum.grade !== 'primary') add('bma.road-height', `Road datum is graded ${datum.grade}.`);
+    const datumIssue = datum.state === 'unknown' ? datum.reason
+      : datum.grade !== 'primary' ? `Road datum is graded ${datum.grade}.` : undefined;
+    if (datumIssue !== undefined) add('bma.road-height', datumIssue);
+    if (modelMr55Road) {
+      // Both height rules use the same finite opposite boundary and evidence conditions.
+      getFrame(frames, 'farBoundary', 'mr55.road-height', site, add);
+      if (datumIssue !== undefined) add('mr55.road-height', datumIssue);
+    }
     const stepped = far !== undefined && datum.state === 'known' && datum.grade !== 'unverified';
+    const mr55DatumZ = stepped && modelMr55Road ? mr55RoadHeightDatumZ(datum.value).min : undefined;
     const step = stepped ? BAND_HEIGHT_M : capZ;
     let measured: { polygons: PolygonMm[]; region: EnvelopeSlice['allowed']; area: number } | undefined;
     for (let baseZ = 0; baseZ < capZ; baseZ += step) {
       const topZ = Math.min(baseZ + step, capZ);
       if (stepped) {
-        allowed = applyRoad(allowed, far, (topZ - datum.value.min) / PARAMS.bma.roadHeightFactor, 'bma.road-height', baseZ);
+        const bmaDistance = (topZ - datum.value.min) / PARAMS.bma.roadHeightFactor;
+        const mr55Distance = mr55DatumZ === undefined ? bmaDistance : (topZ - mr55DatumZ) / PARAMS.mr55.roadHeightFactor;
+        const ruleId = mr55Distance > bmaDistance ? 'mr55.road-height' : 'bma.road-height';
+        allowed = applyRoad(allowed, far, Math.max(bmaDistance, mr55Distance), ruleId, baseZ);
       }
       if (measured?.polygons !== allowed) {
         measured = { polygons: allowed, region: toMetricRegion(allowed), area: areaM2(allowed) };

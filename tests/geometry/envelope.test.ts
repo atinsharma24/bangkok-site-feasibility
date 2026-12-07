@@ -91,6 +91,26 @@ describe('horizontal clipping and finite setbacks', () => {
     expect(bounds(envelope.slices[0]!.allowed).minY).toBeLessThan(3.05);
   });
 
+  it.each([{ min: 5, max: 21 }, { min: 9, max: 21 }, { min: 15, max: 25 }])(
+    'retains the 2 m adverse mid-band setback for ROW interval $min–$max m', row => {
+      const front = fixtureRoad({
+        nearBoundary: known(segment(-15, 1, 65, 1), 'primary'),
+        centreline: known(segment(-15, -4.5, 65, -4.5), 'primary'),
+        farBoundary: missing,
+        rowWidthM: known(row, 'primary'),
+      });
+      const input = fixture({ frontageRoad: front, parcel: { outer: box(0, 1, 48, 40), holes: [] } });
+      const env = buildEnvelope(normalized(input));
+      // 20/10 = 2 m from the near boundary at y=1, plus the grid allowance.
+      expect(bounds(env.slices[0]!.allowed).minY).toBeCloseTo(3.036, 3);
+      for (const ruleId of ['bma.road-setback', 'mr55.road-setback']) {
+        expect(unsupported(env, ruleId)).toContain('qualifying-10-20');
+        expect(unsupported(env, ruleId)).toContain('qualifying-gt20');
+      }
+      if (row.min < 6) expect(unsupported(env, 'mr55.road-setback')).toContain('narrow-lt6');
+    },
+  );
+
   it('limits a known alignment to its finite perpendicular extent and reports lost coverage', () => {
     const input = fixture({
       frontageRoad: fixtureRoad({ farBoundary: known(segment(7, -8, 24, -8), 'assumption') }),
@@ -138,6 +158,23 @@ describe('height bands and grade handling', () => {
     expect(env.computationalMarginM).toBeGreaterThan(0.032);
   });
 
+  it('uses constructed ground for MR55 §44 when the road is above it', () => {
+    const input = fixture({
+      frontageRoad: fixtureRoad({
+        farBoundary: known(segment(-15, -8, 65, -8), 'primary'),
+        roadDatumZ: known({ min: 1.25, max: 3 }, 'primary'),
+        publicStatus: known('public', 'primary'),
+      }),
+    });
+    const env = buildEnvelope(normalized(input));
+    const top = env.slices.at(-1)!;
+    expect(top.topZ).toBe(22);
+    // The 2:1 limit needs 11 m to the far boundary at y=-8, plus the grid allowance.
+    expect(bounds(top.allowed).minY).toBeCloseTo(3.036, 3);
+    expect(env.exclusions.filter(x => x.ruleId === 'mr55.road-height').map(x => x.baseZ)).toEqual([18, 20]);
+    expect(unsupported(env, 'mr55.road-height')).toBeUndefined();
+  });
+
   it('uses the inward side south of the road and is invariant to alignment order', () => {
     const input = fixture({
       parcel: { outer: box(0, -40, 48, 0), holes: [] },
@@ -163,8 +200,17 @@ describe('height bands and grade handling', () => {
     const env = buildEnvelope(normalized(input));
     expect(unsupported(env, 'bma.road-setback')).toContain('Unavailable');
     expect(unsupported(env, 'bma.road-height')).toContain('unverified');
+    expect(unsupported(env, 'mr55.road-setback')).toContain('Unavailable');
+    expect(unsupported(env, 'mr55.road-height')).toContain('unverified');
     expect(env.exclusions.some(x => x.ruleId === 'bma.road-height' || x.ruleId === 'bma.road-setback')).toBe(false);
     expect(bounds(env.slices[0]!.allowed).minY).toBe(3.032);
+  });
+
+  it('discloses the unresolved two-road and corner cases', () => {
+    const env = buildEnvelope(normalized(fixture({ additionalRoadFrontage: known('present', 'illustrative') })));
+    expect(unsupported(env, 'bma.corner-chamfer')).toContain('Corner geometry');
+    expect(unsupported(env, 'mr55.road-height')).toContain('§§45–46');
+    expect(unsupported(env, 'mr55.road-setback')).toContain('each applicable frontage');
   });
 
   it('reports a line that crosses the parcel or contradicts the near legal boundary', () => {
@@ -185,8 +231,11 @@ describe('height bands and grade handling', () => {
     expect(env.exclusions.find(x => x.ruleId === 'overlay.caat-height')).toMatchObject({ baseZ: 7.25, topZ: 22 });
     expect(env.unsupported.map(x => x.ruleId)).toEqual(expect.arrayContaining([
       'overlay.caat-height', 'plan.transport-reservation', 'bma.roadside-access',
-      'mr55.road-height', 'mr55.road-setback', 'mr55.open-space-largest-floor',
+      'mr55.road-height', 'mr55.road-setback',
     ]));
+    expect(unsupported(env, 'mr55.open-space-largest-floor')).toBeUndefined();
+    expect(unsupported(env, 'mr55.road-height')).toContain('graded');
+    expect(unsupported(env, 'mr55.road-setback')).toContain('spans MR55 §41 branches');
   });
 
   it('bounds adverse FAR and land open area separately', () => {
