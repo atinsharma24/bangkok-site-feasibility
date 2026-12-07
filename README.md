@@ -25,6 +25,8 @@ node scripts/benchmarks/feasibility.mjs
 
 The browser suite also accepts an installed Chromium or Chrome executable through `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Build output is in `dist/`. [Compute benchmark and opt-in gate](docs/performance/feasibility.md)
 
+[Release evidence and static deployment handoff](docs/release/readiness.md)
+
 ## Architecture and repository
 
 React and MapLibre/Terra Draw collect WGS 84 input → the module Web Worker validates and normalizes it to a fixed local metre grid → the producer clips the envelope and generates candidate massing → a separate geometry checker remeasures the proposals against shared rule parameters and interpretations → the UI displays the current revision's envelope, checked concepts and evidence. Local Overture layers feed the map context. Computation runs in the browser without a backend or runtime LLM.
