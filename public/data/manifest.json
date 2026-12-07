@@ -1,0 +1,43 @@
+{
+  "release": "2026-11-18.0",
+  "bbox": [
+    100.526,
+    13.721,
+    100.544,
+    13.737
+  ],
+  "license": "ODbL-1.0",
+  "source": "Overture Maps",
+  "attribution": "\u00a9 Overture Maps Foundation, \u00a9 OpenStreetMap contributors",
+  "index": "https://stac.overturemaps.org/2026-11-18.0/collections.parquet",
+  "files": {
+    "building": {
+      "feature_count": 3685,
+      "bytes": 2422622,
+      "sha256": "c51c9ef4207d98afb23e7ca2eade012b348fd56a8817b2b22b13f2edeb42ab3b",
+      "seconds": 13.44,
+      "partitions": [
+        "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/release/2026-11-18.0/theme=buildings/type=building/part-00354-d3bd0721-d632-54ee-bcf5-84610d1a4530-c000.zstd.parquet"
+      ],
+      "geometry_types": [
+        "MultiPolygon",
+        "Polygon"
+      ],
+      "height_reported": 70,
+      "storey_only": 1181,
+      "height_missing": 2434
+    },
+    "segment": {
+      "feature_count": 2123,
+      "bytes": 1529658,
+      "sha256": "1aa055eee101f64c56a38a2f69697ebf1e826339ef56f2b67980669827e972cf",
+      "seconds": 25.33,
+      "partitions": [
+        "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/release/2026-11-18.0/theme=transportation/type=segment/part-00108-88382720-030e-5feb-a6b2-5191a05471bf-c000.zstd.parquet"
+      ],
+      "geometry_types": [
+        "LineString"
+      ]
+    }
+  }
+}

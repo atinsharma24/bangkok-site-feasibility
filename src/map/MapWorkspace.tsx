@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { GeoJSONSource, LngLatBounds, Map as MapLibreMap, Marker, ScaleControl, type MapMouseEvent } from 'maplibre-gl';
+import { GeoJSONSource, LngLatBounds, Map as MapLibreMap, Marker, ScaleControl, setWorkerUrl, type MapMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { Concept, Envelope, GeoPolygon, LngLat, SiteInput } from '../contracts';
 import { SITE_LOCATION } from '../ui/scenario';
 import { formatNumber } from '../ui/format';
@@ -101,6 +102,8 @@ export function MapWorkspace(props: MapWorkspaceProps) {
     const host = container.current;
     let instance: MapLibreMap;
     try {
+      // Vite relocates the main module, so the worker needs its own asset URL.
+      setWorkerUrl(mapWorkerUrl);
       instance = new MapLibreMap({
         container: host,
         style: workspaceStyle(),
@@ -136,7 +139,6 @@ export function MapWorkspace(props: MapWorkspaceProps) {
         setFeature(hit ? { properties: hit.properties, road: hit.layer.id === 'context-road' } : undefined);
       }
     };
-    instance.on('click', onClick);
     instance.on('error', ({ error }) => {
       setMapError(error?.message || 'A map layer could not be rendered.');
     });
@@ -144,6 +146,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
     instance.on('webglcontextrestored', () => setMapError(''));
     instance.once('load', () => {
       if (map.current !== instance) return;
+      instance.on('click', onClick);
       try {
         tool.current = startDrawing(instance, (drawnParcel) => {
           // Terra Draw completes its event before React replaces the committed parcel.
@@ -412,6 +415,9 @@ export function MapWorkspace(props: MapWorkspaceProps) {
             {view === 'concept' && <span><i className="legend-line concept-swatch" /> Concept massing</span>}
             {hasContext && (
               <>
+                {buildings.status === 'ready' && roads.status === 'ready' && (
+                  <p>{formatNumber(buildings.data.features.length, 0)} building footprints · {formatNumber(roads.data.features.length, 0)} transport segments</p>
+                )}
                 <div className="provenance-swatches">
                   {Object.entries(CONTEXT_COLORS).map(([key, color]) => (
                     <span key={key}><i className="legend-line" style={{ background: color }} />{

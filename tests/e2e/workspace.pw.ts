@@ -5,9 +5,45 @@ const emptyContext = { type: 'FeatureCollection', features: [] };
 const status = (page: Page) => page.getByTestId('compute-status');
 const widthInput = (page: Page) => page.getByRole('spinbutton', { name: 'Scenario ROW width (m)' });
 const mapWorkspace = (page: Page) => page.getByRole('region', { name: 'Map workspace' });
+const mapView = (page: Page, name: string) => mapWorkspace(page).getByRole('button', { name, exact: true });
+const currentResult = (page: Page) => page.getByRole('region', { name: 'Current feasibility result' });
+const drawnArea = (page: Page) => page.locator('.site-facts').filter({ hasText: 'Drawn area' }).locator('strong').last();
 
 async function emptyLocalContext(page: Page) {
   await page.route('**/data/*.geojson', (route) => route.fulfill({ json: emptyContext }));
+}
+
+async function drawAndEditParcel(page: Page) {
+  await page.getByRole('button', { name: 'Draw parcel' }).click();
+  await expect(status(page)).toHaveText('Editing parcel');
+  await expect(currentResult(page)).toHaveCount(0);
+  await expect(mapView(page, 'Concept')).toBeDisabled();
+  const canvas = await page.getByTestId('map-canvas').boundingBox();
+  if (!canvas) throw new Error('Map canvas has no bounds');
+  const cx = canvas.x + canvas.width / 2;
+  const cy = canvas.y + canvas.height / 2;
+  const vertices = [[cx - 100, cy + 64], [cx + 80, cy + 64], [cx + 58, cy - 55], [cx - 68, cy - 57]] as const;
+  for (const [x, y] of vertices) await page.mouse.click(x, y);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('User-drawn parcel & assumed ROW')).toBeVisible();
+  await expect(status(page)).toHaveText('Scenario incomplete');
+  await page.getByRole('button', { name: 'Pick frontage' }).click();
+  await page.getByRole('button', { name: 'Select map frontage edge 2' }).click();
+  await expect(page.getByLabel('Frontage edge')).toHaveValue('1');
+
+  const area = drawnArea(page);
+  await expect(area).toHaveText(/\d m²$/);
+  const before = await area.innerText();
+  await page.getByRole('button', { name: 'Edit vertices' }).click();
+  await expect(page.getByText('Drag a vertex to move it.', { exact: false })).toBeVisible();
+  const [x, y] = vertices[0];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 28, y + 22, { steps: 6 });
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Save vertices' }).click();
+  await expect(area).not.toHaveText(before);
+  await expect(page.getByLabel('Frontage edge')).toHaveValue('1');
 }
 
 test('draws and edits a parcel, selects map frontage, and renders results for the edited use and ROW', async ({ page }) => {
@@ -16,31 +52,7 @@ test('draws and edits a parcel, selects map frontage, and renders results for th
   await expect(page.getByText('TEST FIXTURE', { exact: false })).toBeVisible();
   await expect(mapWorkspace(page)).toHaveAttribute('data-map-ready', 'true');
   await expect(status(page)).toHaveText('Checked concept available');
-  await page.getByRole('button', { name: 'Draw parcel' }).click();
-  await expect(status(page)).toHaveText('Editing parcel');
-  const canvas = await page.getByTestId('map-canvas').boundingBox();
-  if (!canvas) throw new Error('Map canvas has no bounds');
-  const cx = canvas.x + canvas.width / 2;
-  const cy = canvas.y + canvas.height / 2;
-  const vertices = [[cx - 100, cy + 64], [cx + 80, cy + 64], [cx + 58, cy - 55], [cx - 68, cy - 57]];
-  for (const [x, y] of vertices) await page.mouse.click(x!, y!);
-  await page.keyboard.press('Enter');
-  await expect(page.getByText('User-drawn parcel & assumed ROW')).toBeVisible();
-  await expect(status(page)).toHaveText('Scenario incomplete');
-  await page.getByRole('button', { name: 'Pick frontage' }).click();
-  await page.getByRole('button', { name: 'Select map frontage edge 2' }).click();
-  await expect(page.getByLabel('Frontage edge')).toHaveValue('1');
-
-  const area = page.locator('.site-facts').filter({ hasText: 'Drawn area' }).locator('strong').last();
-  const before = await area.textContent();
-  await page.getByRole('button', { name: 'Edit vertices' }).click();
-  const [x, y] = vertices[0]!;
-  await page.mouse.move(x!, y!);
-  await page.mouse.down();
-  await page.mouse.move(x! - 28, y! + 22, { steps: 6 });
-  await page.mouse.up();
-  await page.getByRole('button', { name: 'Save vertices' }).click();
-  await expect(area).not.toHaveText(before!);
+  await drawAndEditParcel(page);
 
   await page.getByText('Office', { exact: true }).click();
   await expect(page.getByRole('radio', { name: 'Office' })).toBeChecked();
@@ -124,17 +136,18 @@ test('reports invalid inputs, worker errors and a valid result with no checked c
   await widthInput(page).fill('6');
   await expect(status(page)).toHaveText('No checked concept');
   await expect(page.getByText('No checked concept found for this scenario.')).toBeVisible();
+  await expect(mapWorkspace(page)).toHaveAttribute('data-map-ready', 'true');
   await expect(page.getByRole('button', { name: 'Envelope', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Concept', exact: true })).toBeDisabled();
 });
 
 test('uses the production entry without a fixture and fits requested desktop and mobile layouts', async ({ page }) => {
-  await emptyLocalContext(page);
   await page.goto('/');
-  await expect(status(page)).toHaveText('Worker unavailable');
+  await expect(status(page)).toHaveText('Checked concept available');
+  await expect(page.getByText('TEST FIXTURE', { exact: false })).toHaveCount(0);
   await expect(page.getByText('Synthetic parcel & assumed ROW')).toBeVisible();
   await expect(page.getByLabel('Site mode')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Concept', exact: true })).toBeDisabled();
+  await expect(mapView(page, 'Concept')).toBeEnabled();
   for (const [width, height] of [[1280, 800], [1440, 900], [390, 844]]) {
     await page.setViewportSize({ width: width!, height: height! });
     const map = await mapWorkspace(page).boundingBox();
@@ -147,4 +160,108 @@ test('uses the production entry without a fixture and fits requested desktop and
   await page.keyboard.press('End');
   await expect(page.getByRole('tab', { name: 'Evidence' })).toBeFocused();
   await expect(page.getByText('Reported aggregate area')).toBeVisible();
+});
+
+test('runs live feasibility with local context, updates both concepts, and checks a drawn parcel', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto('/');
+
+  await test.step('load the interactive map and local Overture context', async () => {
+    await expect(mapWorkspace(page)).toHaveAttribute('data-map-ready', 'true');
+    await mapView(page, 'Existing').click();
+    await expect(mapView(page, 'Existing')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByText('Map legend', { exact: true }).click();
+    // Counts come from the staged Overture release manifest. The legend counts parsed features.
+    await expect(page.getByText('3,685 building footprints · 2,123 transport segments')).toBeVisible();
+    await expect(page.getByText('Heights use recorded values, floor count × 3.2 m, or a neutral 8 m estimate. Select a building for details.')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Overture Maps' })).toBeVisible();
+    await page.getByText('Map legend', { exact: true }).click();
+  });
+
+  const result = currentResult(page);
+  const concepts = result.getByRole('combobox', { name: 'Checked concept' });
+  const highestPoint = result.getByText('Highest point', { exact: true }).locator('..').locator('dd');
+  const gfa = result.getByText('Counted GFA', { exact: true }).locator('..').locator('dd');
+  const broad = 'Broad lower block · 1';
+  const stepped = 'Stepped block · 2';
+
+  await test.step('select both checked alternatives and recompute the office use', async () => {
+    await expect(status(page)).toHaveText('Checked concept available');
+    await expect(result.getByText('Concept-stage conditional', { exact: true })).toBeVisible();
+    await expect(widthInput(page)).toHaveValue('34');
+    await expect(concepts.locator('option')).toHaveText([broad, stepped]);
+    await concepts.selectOption({ label: stepped });
+    await expect(mapView(page, 'Concept')).toHaveAttribute('aria-pressed', 'true');
+    await expect(highestPoint).toHaveText('15.6 m');
+    await concepts.selectOption({ label: broad });
+    await expect(highestPoint).toHaveText('9.6 m');
+    await expect(gfa).toHaveText(/^\d.* m²$/);
+
+    await page.getByText('Office', { exact: true }).click();
+    await expect(page.getByRole('radio', { name: 'Office' })).toBeChecked();
+    await expect(highestPoint).toHaveText('11.1 m');
+    await expect(concepts.locator('option')).toHaveText([broad, stepped]);
+  });
+
+  await test.step('recompute at a narrower ROW while clearing the previous result', async () => {
+    const previousGfa = await gfa.innerText();
+    // Record committed DOM states without delaying or intercepting the real worker.
+    const history = await page.evaluateHandle(() => {
+      const metrics: (string | null)[] = [];
+      const observer = new MutationObserver(() => {
+        const width = document.querySelector<HTMLInputElement>('[aria-label="Scenario ROW width (m)"]');
+        if (width?.value !== '6') return;
+        const label = [...document.querySelectorAll('.metrics dt')].find(({ textContent }) => textContent === 'Counted GFA');
+        const metric = label?.nextElementSibling?.textContent ?? null;
+        if (metrics.at(-1) !== metric) metrics.push(metric);
+      });
+      observer.observe(document.querySelector('.sidebar-scroll')!, { childList: true, characterData: true, subtree: true });
+      return { metrics, observer };
+    });
+    await widthInput(page).fill('6');
+    await expect(gfa).toHaveText(/^\d.* m²$/);
+    await expect(gfa).not.toHaveText(previousGfa);
+    const currentGfa = await gfa.innerText();
+    expect(await history.evaluate(({ metrics, observer }) => {
+      observer.disconnect();
+      return metrics;
+    })).toEqual([null, currentGfa]);
+    await history.dispose();
+
+    await expect(concepts.locator('option')).toHaveText([broad, stepped]);
+    await concepts.selectOption({ label: stepped });
+    await expect(highestPoint).toHaveText('18.1 m');
+    await mapView(page, 'Envelope').click();
+    await page.getByRole('combobox', { name: 'Envelope height band' }).selectOption('0');
+    await expect(mapView(page, 'Envelope')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  await test.step('show the changed road check and open regulatory evidence', async () => {
+    await page.getByRole('tab', { name: 'Checks' }).click();
+    const checks = page.getByRole('tabpanel', { name: 'Checks' });
+    await expect(checks.getByText('Stepped block', { exact: true })).toBeVisible();
+    const zone = checks.locator('summary').filter({ hasText: 'Parcel lies wholly inside C-5-6' });
+    await expect(zone.getByText('Unknown', { exact: true })).toBeVisible();
+    const road = checks.locator('summary').filter({ hasText: 'Road setback by ROW width (§50)' });
+    await expect(road.getByText('Check passes', { exact: true })).toBeVisible();
+    await expect(road.getByText('≥ 6 m', { exact: false })).toBeVisible();
+
+    await page.getByRole('tab', { name: 'Evidence' }).click();
+    const evidence = page.getByRole('tabpanel', { name: 'Evidence' });
+    await expect(evidence.getByText('Parcel containment within C-5-6 has not been established.')).toBeVisible();
+    await expect(evidence.getByRole('listitem').filter({ hasText: 'Right-of-way width' })).toContainText('6 m');
+    await expect(evidence.getByRole('listitem').filter({ hasText: 'Office operating area' })).toContainText('unknown');
+  });
+
+  await test.step('draw and drag real parcel vertices and recompute', async () => {
+    await page.getByRole('tab', { name: 'Scenario' }).click();
+    const originalArea = await drawnArea(page).innerText();
+    await drawAndEditParcel(page);
+    await expect(drawnArea(page)).not.toHaveText(originalArea);
+    await expect(status(page)).toHaveText('Checked concept available');
+    await expect(currentResult(page).getByRole('combobox', { name: 'Checked concept' })).toBeVisible();
+    await expect(mapWorkspace(page).getByRole('alert')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
 });
