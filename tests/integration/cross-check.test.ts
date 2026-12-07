@@ -162,18 +162,27 @@ describe('producer / independent checker cross-check', () => {
       parcel: recessedParcel, parcelProvenance: 'synthetic-fixture', edgeIndex: 4, rowWidth: '5', use: 'condo',
     }, 1, createCoordinates(BANGKOK_PROJECTION));
     if (!input) throw new Error('Expected an illustrative scenario');
+    // The UI now rejects the invalid straight alignment before projection.
+    // Preserve the checker and envelope requirements and assert the actual
+    // upstream reason is propagated, rather than requiring stale wording.
+    const far = input.frontageRoad.farBoundary;
+    expect(far.state).toBe('unknown');
+    if (far.state !== 'unknown') throw new Error('Inner edge must not generate a legal alignment');
+    expect(far.reason).toContain('inner edge');
+    expect(input.frontageRoad.nearBoundary.state).toBe('unknown');
+    expect(input.frontageRoad.centreline.state).toBe('unknown');
     const response = computeFeasibility({ type: 'compute', revision: input.revision, site: input });
     if (response.type !== 'result') throw new Error(JSON.stringify(response));
     expect(response.reports).not.toHaveLength(0);
     for (const ruleId of ['bma.road-height', 'mr55.road-height']) {
       expect(response.envelope.unsupported).toContainEqual(expect.objectContaining({
-        ruleId, reason: expect.stringContaining('single inward side'),
+        ruleId, reason: expect.stringContaining(far.reason),
       }));
       expect(response.envelope.exclusions.some(exclusion => exclusion.ruleId === ruleId)).toBe(false);
       for (const report of response.reports) {
         expect(report.results).toContainEqual(expect.objectContaining({
           ruleId, status: 'unknown',
-          reasons: expect.arrayContaining([expect.stringContaining('one signed parcel side')]),
+          reasons: expect.arrayContaining([expect.stringContaining(far.reason)]),
           producedBy: 'independent-checker',
         }));
       }
