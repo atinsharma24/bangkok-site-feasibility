@@ -39,5 +39,31 @@
         "LineString"
       ]
     }
+  },
+  "verification": {
+    "building": {
+      "coordinate_bounds": [100.5250127, 13.720491, 100.5447603, 13.7383347],
+      "extends_outside_bbox": 152,
+      "intersects_bbox": 3678,
+      "disjoint_feature_ids": [
+        "64a14892-8a99-4adb-a230-5546c6f9ccba",
+        "8060777c-0b61-4965-8022-20d452cceac5",
+        "8d03f81f-2b4d-414b-91f0-03308705d893",
+        "a380305c-1773-4036-9ec1-f4b5c3e77ffb",
+        "a72d8fef-778f-40e7-acc2-7c4b71d0ee84",
+        "b295914c-9de9-4ce0-a64a-c9b96d3dfa3b",
+        "c77c4299-1e11-4f2c-b56f-02733b24cc29"
+      ]
+    },
+    "segment": {
+      "coordinate_bounds": [100.5191726, 13.7054636, 100.546581, 13.7451547],
+      "extends_outside_bbox": 200,
+      "intersects_bbox": 2120,
+      "disjoint_feature_ids": [
+        "584e5e2d-121d-423c-9c6a-5ab0783301fb",
+        "6becf8b1-f733-46dd-96bd-6de559b32ed2",
+        "c2a266c9-2603-42e0-85b5-64eaccc59c8a"
+      ]
+    }
   }
 }
