@@ -118,7 +118,11 @@ export const SOURCES = {
     title: 'Ministerial Regulation No. 55 (B.E. 2543) as amended (consolidated, ASA)',
     kind: 'professional-secondary',
     url: 'https://download.asa.or.th/03media/04law/cba/mr/mr43-55-upd68.pdf',
-    notes: ['Consolidation; numeric content of §33 and §§44-46 NOT extracted into this matrix.'],
+    notes: [
+      'Consolidation (professional-secondary), not the Gazette text.',
+      'Integration owner visually inspected printed pp. 7, 9, 10 (PDF indices 6, 8, 9) on 2026-12-07 for §33, §41 and §§44-46 (incl. MR68-inserted rooftop-structure exception, not claimed).',
+      'No independent verification against primary law; candidate has not ratified.',
+    ],
   }),
   transportAnnex: s({
     id: 'transportAnnex',

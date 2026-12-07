@@ -49,6 +49,7 @@ export function summarize(results: readonly CheckResult[], scenario: RuleMeasure
   else parts.push(modeledChecksPass ? 'All modeled checks pass.' : 'Some modeled checks are not resolved.');
   parts.push(`${open.length} open (conditional/unknown) rule(s); ${unratifiedRules.length} interpretation(s) not ratified.`);
   if (scenario === 'illustrative') parts.push('Illustrative scenario: not a site finding.');
+  parts.push('Not all applicable regulations are covered; legal verification is incomplete.');
   parts.push('Concept-stage screening only; not a compliance determination.');
 
   return {

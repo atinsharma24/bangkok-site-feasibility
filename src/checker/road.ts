@@ -1,6 +1,7 @@
 import { exact, unknown, type CheckResult, type EvidenceGrade, type Evidenced, type NormalizedSite, type Range } from '../contracts';
 import {
-  atLeast, atMost, bma50Qualifies, bmaRoadHeightCheck, bmaRoadSetback, gate, PARAMS,
+  atLeast, atMost, bma50Qualifies, bmaRoadHeightCheck, bmaRoadSetback, gate, mr55RoadHeightCheck, mr55RoadHeightDatumZ,
+  mr55RoadSetback, mr55Section41Qualifies, PARAMS,
 } from '../rules';
 import { distanceBounds, exactScale, exactSum, finiteRange, orientation, type Point } from './exact';
 import { footWithin, GeometryError, hasCommonSpan, lineSquaredDistance, readSegment, type Edge, type Polygon } from './geometry';
@@ -133,9 +134,55 @@ function mostAdverse(a: CheckResult | null, b: CheckResult): CheckResult {
   return a;
 }
 
-export function roadHeight(building: BuildingGeometry, road: RoadGeometry, grade: EvidenceGrade): CheckResult {
+/** Which instrument's road rule to evaluate. Each keeps its own parameters, datum and trigger. */
+export type RoadInstrument = 'bma' | 'mr55';
+
+const HEIGHT_RULES = {
+  bma: {
+    ruleId: 'bma.road-height',
+    datum: (d: Range): Range => d,
+    factor: PARAMS.bma.roadHeightFactor,
+    scalar: bmaRoadHeightCheck,
+    notes: [] as readonly string[],
+  },
+  mr55: {
+    ruleId: 'mr55.road-height',
+    datum: mr55RoadHeightDatumZ,
+    factor: PARAMS.mr55.roadHeightFactor,
+    scalar: mr55RoadHeightCheck,
+    notes: [
+      'MR55 §44 datum: the lower of road level and constructed ground (site datum 0).',
+      'MR68 rooftop-structure exception not claimed: every mass, incl. parapets and roof structures, is checked.',
+      'MR55 §§45–46 (two roads / corners) not modeled; the single evidenced frontage is taken as the nearest public road.',
+    ] as readonly string[],
+  },
+} as const;
+
+const SETBACK_RULES = {
+  bma: {
+    ruleId: 'bma.road-setback', label: 'BMA §50', params: PARAMS.bma.setback,
+    qualifies: bma50Qualifies, requirement: bmaRoadSetback,
+  },
+  mr55: {
+    ruleId: 'mr55.road-setback', label: 'MR55 §41', params: PARAMS.mr55.setback,
+    qualifies: mr55Section41Qualifies, requirement: mr55RoadSetback,
+  },
+} as const;
+
+export function roadHeight(
+  building: BuildingGeometry, road: RoadGeometry, grade: EvidenceGrade, instrument: RoadInstrument = 'bma',
+): CheckResult {
+  const result = roadHeightRule(building, road, grade, instrument);
+  const notes = HEIGHT_RULES[instrument].notes;
+  return notes.length === 0 ? result : { ...result, reasons: [...result.reasons, ...notes] };
+}
+
+function roadHeightRule(
+  building: BuildingGeometry, road: RoadGeometry, grade: EvidenceGrade, instrument: RoadInstrument,
+): CheckResult {
   const subject = buildingSubject(building.measures.buildingId);
-  const ruleId = 'bma.road-height';
+  const rule = HEIGHT_RULES[instrument];
+  const ruleId = rule.ruleId;
   if ('reason' in road.far || road.datum.state === 'unknown') {
     const reasons = [
       ...('reason' in road.far ? [road.far.reason] : []),
@@ -157,8 +204,8 @@ export function roadHeight(building: BuildingGeometry, road: RoadGeometry, grade
       if (!finiteRange(distance)) {
         return gate(ruleId, subject, 'unknown', grades, ['The signed road distance exceeds the finite numerical range.'], 'independent-checker');
       }
-      const scalar = bmaRoadHeightCheck(subject, exact(z), road.datum.value, distance, grades);
-      const limit = exactSum(road.datum.value, distance, BigInt(PARAMS.bma.roadHeightFactor));
+      const scalar = rule.scalar(subject, exact(z), road.datum.value, distance, grades);
+      const limit = exactSum(rule.datum(road.datum.value), distance, BigInt(rule.factor));
       if (!finiteRange(limit)) {
         return gate(ruleId, subject, 'unknown', grades, ['Road height limit exceeds the finite numerical range.'], 'independent-checker');
       }
@@ -177,21 +224,27 @@ export function roadHeight(building: BuildingGeometry, road: RoadGeometry, grade
   return worst ?? gate(ruleId, subject, 'unknown', grades, ['No road height measurement is available.'], 'independent-checker');
 }
 
-export function roadSetback(building: BuildingGeometry, road: RoadGeometry, grade: EvidenceGrade): CheckResult {
+export function roadSetback(
+  building: BuildingGeometry, road: RoadGeometry, grade: EvidenceGrade, instrument: RoadInstrument = 'bma',
+): CheckResult {
   const subject = buildingSubject(building.measures.buildingId);
-  const ruleId = 'bma.road-setback';
+  const rule = SETBACK_RULES[instrument];
+  const ruleId = rule.ruleId;
   if (road.width.state === 'unknown') {
     return gate(ruleId, subject, 'unknown', [grade, ...road.grades], [road.width.reason], 'independent-checker');
   }
   const width = road.width.value;
   const b = building.measures;
   const height = { min: b.roofDeckHeightM.min, max: b.highestPointM.max };
-  const qualifies = bma50Qualifies(b.storeys, height);
-  const requirement = bmaRoadSetback(width, qualifies);
+  const qualifies = rule.qualifies(b.storeys, height);
+  const requirement = rule.requirement(width, qualifies);
   const grades = [grade, ...road.grades, road.width.grade];
   if (requirement.state !== 'determined') {
     const reasons = [requirement.reason];
-    const limits = PARAMS.bma.setback;
+    if (instrument === 'mr55' && qualifies === 'indeterminate') {
+      reasons.push('MR55 §41 category membership (commercial/public/etc.) is not modeled; qualification stays indeterminate.');
+    }
+    const limits = rule.params;
     if (requirement.state === 'conditional' &&
         width.min < limits.qualifyingBelowRowM && width.max > limits.midBandMaxRowM &&
         qualifies !== 'not-triggered') {
@@ -204,7 +257,7 @@ export function roadSetback(building: BuildingGeometry, road: RoadGeometry, grad
   if ('reason' in evidence) return gate(ruleId, subject, 'unknown', grades, [evidence.reason], 'independent-checker');
   const reference = evidence.alignment;
   const limit = branch.branch === 'qualifying-10-20'
-    ? exactScale(width, 1, PARAMS.bma.setback.midBandDivisor)
+    ? exactScale(width, 1, rule.params.midBandDivisor)
     : branch.distanceM;
   let minimum: Range | null = null;
   let beyondExtent = false;
@@ -226,7 +279,7 @@ export function roadSetback(building: BuildingGeometry, road: RoadGeometry, grad
   }
   const measured = minimum === null ? null : atLeast({
     ruleId, subject, actual: minimum, limit, units: 'm', inputGrades: [...grades, reference.grade],
-    reasons: [`BMA §50 ${branch.branch}: signed perpendicular setback from the legal ${branch.reference}.`],
+    reasons: [`${rule.label} ${branch.branch}: signed perpendicular setback from the legal ${branch.reference}.`],
   });
   if (beyondExtent) {
     const reason = `One or more perpendicular feet fall outside the authenticated ${branch.reference} extent.`;

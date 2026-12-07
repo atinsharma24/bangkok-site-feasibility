@@ -22,7 +22,7 @@ import {
   triggerAtLeast,
   triggerOver,
 } from './compare';
-import { PARAMS } from './matrix';
+import { PARAMS, type Fraction } from './matrix';
 
 const SITE: CheckSubject = { kind: 'site' };
 const bldg = (buildingId: string): CheckSubject => ({ kind: 'building', buildingId });
@@ -138,7 +138,30 @@ export function bma50Qualifies(storeys: number, heightM: Range): TriggerState {
   return t;
 }
 
+/**
+ * MR55 §41 qualification: higher than two storeys or > 8 m, OR one of the listed
+ * categories (commercial/public/etc.). Category membership of condo/office is not
+ * modeled, so a building that does not qualify by storeys/height is indeterminate,
+ * never 'not-triggered'.
+ */
+export function mr55Section41Qualifies(storeys: number, heightM: Range): TriggerState {
+  const s = PARAMS.mr55.setback;
+  if (storeys > s.qualifyingStoreysOver) return 'triggered';
+  if (triggerOver(heightM, s.qualifyingHeightOverM) === 'triggered') return 'triggered';
+  return 'indeterminate';
+}
+
 export type SetbackBranchId = 'narrow-lt6' | 'qualifying-lt10' | 'qualifying-10-20' | 'qualifying-gt20';
+
+interface SetbackParams {
+  readonly narrowRoadBelowRowM: number;
+  readonly narrowCentrelineM: number;
+  readonly qualifyingBelowRowM: number;
+  readonly qualifyingCentrelineM: number;
+  readonly midBandMaxRowM: number;
+  readonly midBandDivisor: number;
+  readonly wideNearBoundaryM: number;
+}
 
 export interface SetbackBranch {
   readonly branch: SetbackBranchId;
@@ -152,8 +175,7 @@ export type SetbackRequirement =
   | { readonly state: 'conditional'; readonly branches: readonly SetbackBranch[]; readonly reason: string }
   | { readonly state: 'not-extracted'; readonly reason: string };
 
-function setbackBranchAt(w: number, qualifying: boolean): SetbackBranch | null {
-  const s = PARAMS.bma.setback;
+function setbackBranchAt(w: number, qualifying: boolean, s: SetbackParams): SetbackBranch | null {
   if (qualifying) {
     if (w < s.qualifyingBelowRowM) return { branch: 'qualifying-lt10', reference: 'centreline', distanceM: { min: s.qualifyingCentrelineM, max: s.qualifyingCentrelineM } };
     if (w <= s.midBandMaxRowM) {
@@ -167,30 +189,117 @@ function setbackBranchAt(w: number, qualifying: boolean): SetbackBranch | null {
 }
 
 /**
- * BMA §50 setback for a ROW width interval. The rule is non-monotone across branches,
- * so an interval that spans branches (or an indeterminate qualification) is
- * conditional with every candidate branch listed; within one branch the distance is
- * the interval of the branch formula (adverse = max).
+ * Setback for a ROW width interval. The rule is non-monotone across branches, so an
+ * interval that spans branches (or an indeterminate qualification) is conditional with
+ * every candidate branch listed. The interval is sampled at both ends AND at every
+ * branch breakpoint inside it, so an interior branch (e.g. 10–20 m inside [9, 21]) is
+ * never skipped. Within one branch the distance is the hull of the branch formula over
+ * the samples (adverse = max; the formula is monotone within a branch).
  */
-export function bmaRoadSetback(rowWidthM: Range, qualifying: TriggerState): SetbackRequirement {
+function roadSetbackRequirement(
+  rowWidthM: Range, qualifying: TriggerState, s: SetbackParams, label: string, notExtracted: string,
+): SetbackRequirement {
   const flags = qualifying === 'triggered' ? [true] : qualifying === 'not-triggered' ? [false] : [true, false];
-  const candidates: (SetbackBranch | null)[] = [];
-  for (const q of flags) candidates.push(setbackBranchAt(rowWidthM.min, q), setbackBranchAt(rowWidthM.max, q));
-  const branchIds = new Set(candidates.map((c) => (c === null ? 'none' : c.branch)));
-  if (branchIds.size === 1) {
-    const first = candidates[0];
-    if (first === null || first === undefined) {
-      return { state: 'not-extracted', reason: 'Non-qualifying building on ROW >= 6 m: setback content not extracted.' };
+  const breakpoints = [s.narrowRoadBelowRowM, s.qualifyingBelowRowM, s.midBandMaxRowM]
+    .filter((b) => rowWidthM.min < b && b <= rowWidthM.max);
+  const widths = [rowWidthM.min, ...breakpoints, rowWidthM.max];
+  const byBranch = new Map<string, SetbackBranch | null>();
+  for (const q of flags) {
+    for (const w of widths) {
+      const c = setbackBranchAt(w, q, s);
+      const key = c === null ? 'none' : c.branch;
+      const prev = byBranch.get(key);
+      if (prev === undefined || prev === null || c === null) {
+        byBranch.set(key, prev ?? c);
+      } else {
+        byBranch.set(key, {
+          ...prev,
+          distanceM: { min: Math.min(prev.distanceM.min, c.distanceM.min), max: Math.max(prev.distanceM.max, c.distanceM.max) },
+        });
+      }
     }
-    const hi = candidates[1] ?? first;
-    return { state: 'determined', requirement: { ...first, distanceM: { min: first.distanceM.min, max: hi.distanceM.max } } };
   }
-  const branches = candidates.filter((c): c is SetbackBranch => c !== null);
+  if (byBranch.size === 1) {
+    const only = [...byBranch.values()][0];
+    if (only === null || only === undefined) return { state: 'not-extracted', reason: notExtracted };
+    return { state: 'determined', requirement: only };
+  }
+  const branches = [...byBranch.values()].filter((c): c is SetbackBranch => c !== null);
   return {
     state: 'conditional',
     branches,
-    reason: `ROW interval [${rowWidthM.min}, ${rowWidthM.max}] m or qualification spans §50 branches (${[...branchIds].join(', ')}).`,
+    reason: `ROW interval [${rowWidthM.min}, ${rowWidthM.max}] m or qualification spans ${label} branches (${[...byBranch.keys()].join(', ')}).`,
   };
+}
+
+/** BMA §50 setback for a ROW width interval. */
+export function bmaRoadSetback(rowWidthM: Range, qualifying: TriggerState): SetbackRequirement {
+  return roadSetbackRequirement(
+    rowWidthM, qualifying, PARAMS.bma.setback, '§50',
+    'Non-qualifying building on ROW >= 6 m: setback content not extracted.',
+  );
+}
+
+/** MR55 §41 setback for a ROW width interval (separate parameters from BMA §50). */
+export function mr55RoadSetback(rowWidthM: Range, qualifying: TriggerState): SetbackRequirement {
+  return roadSetbackRequirement(
+    rowWidthM, qualifying, PARAMS.mr55.setback, 'MR55 §41',
+    'Non-qualifying building on ROW >= 6 m: no MR55 §41 distance asserted from the inspected text.',
+  );
+}
+
+/**
+ * MR55 §44 vertical datum: road level or constructed ground (site datum 0). Where it
+ * is ambiguous the LOWER (more restrictive) datum is used.
+ */
+export function mr55RoadHeightDatumZ(roadDatumZ: Range): Range {
+  return { min: Math.min(roadDatumZ.min, 0), max: Math.min(roadDatumZ.max, 0) };
+}
+
+/** MR55 §44 check of one point top elevation. Checker supplies the distance to the opposite ROW boundary. */
+export function mr55RoadHeightCheck(
+  subject: CheckSubject,
+  topZ: Range,
+  roadDatumZ: Range,
+  distanceToFarBoundaryM: Range,
+  inputGrades: readonly EvidenceGrade[],
+): CheckResult {
+  const datum = mr55RoadHeightDatumZ(roadDatumZ);
+  const f = PARAMS.mr55.roadHeightFactor;
+  return atMost({
+    ruleId: 'mr55.road-height',
+    subject,
+    actual: topZ,
+    limit: { min: datum.min + f * distanceToFarBoundaryM.min, max: datum.max + f * distanceToFarBoundaryM.max },
+    units: 'm',
+    inputGrades,
+    reasons: ['MR55 §44: elevation compared with min(road level, constructed ground) + 2 x distance to opposite ROW boundary.'],
+  });
+}
+
+/** MR55 §33 fraction by use: collective residential 30/100, non-residential 10/100. */
+export function mr55OpenSpaceFraction(use: RuleMeasures['use']): Fraction {
+  return use === 'condo' ? PARAMS.mr55.openSpaceResidential : PARAMS.mr55.openSpaceNonResidential;
+}
+
+/** MR55 §33: exterior open space >= fraction x LARGEST FLOOR of the building. */
+export function mr55OpenSpaceCheck(
+  subject: CheckSubject,
+  use: RuleMeasures['use'],
+  openSpaceM2: Range,
+  largestFloorM2: Range,
+  inputGrades: readonly EvidenceGrade[],
+): CheckResult {
+  const rho = mr55OpenSpaceFraction(use);
+  return atLeast({
+    ruleId: 'mr55.open-space-largest-floor',
+    subject,
+    actual: openSpaceM2,
+    limit: scale(largestFloorM2, rho),
+    units: 'm2',
+    inputGrades,
+    reasons: [`MR55 §33: open space >= ${rho.num}% of the building's largest floor (${use === 'condo' ? 'collective residential' : 'non-residential'}).`],
+  });
 }
 
 /** BMA §55 clear ring width; whole-building height applies to every level. Adverse branch if straddling. */
@@ -282,7 +391,6 @@ export function evaluateScalarRules(m: RuleMeasures): ScalarEvaluation {
       reasons: [`O_bma >= ${rho.num}% of land (${m.use === 'condo' ? 'residential' : 'standalone nonresidential'}).`],
     }),
   );
-  out.push(gate('mr55.open-space-largest-floor', SITE, 'unknown', [], ['MR55 §33 percentages not extracted; denominator is largest floor.']));
   out.push(
     evidenceGate('c5.aggregate-after-subdivision', SITE, m.overlays.priorSubdivisionAggregate, (v) =>
       v === 'not-subject'
@@ -323,9 +431,7 @@ export function evaluateScalarRules(m: RuleMeasures): ScalarEvaluation {
     ),
   );
 
-  // --- national rules whose content is not extracted ----------------------
-  out.push(gate('mr55.road-setback', SITE, 'unknown', [], ['MR55 §41 content not extracted; applies jointly with BMA §50.']));
-  out.push(gate('mr55.road-height', SITE, 'unknown', [], ['MR55 §§44-46 content not extracted; applies jointly with BMA §49.']));
+  // --- national rules ------------------------------------------------------
   out.push(
     m.buildings.length <= 1
       ? gate('mr55.building-separation', SITE, 'not-applicable', [g], ['Single building on site.'])
@@ -339,6 +445,10 @@ export function evaluateScalarRules(m: RuleMeasures): ScalarEvaluation {
     out.push(placeholder('bma.road-setback', s));
     out.push(placeholder('bma.roadside-access', s));
     out.push(placeholder('bma.clear-ring', s));
+    // MR55 §41, §44 and §33 are checked separately from BMA §50/§49/§52 by the checker.
+    out.push(placeholder('mr55.road-height', s));
+    out.push(placeholder('mr55.road-setback', s));
+    out.push(placeholder('mr55.open-space-largest-floor', s));
     const ps = privateSideClearance(b.highestPointM, b.storeys);
     out.push(
       ps.state === 'not-extracted'

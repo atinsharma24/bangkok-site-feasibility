@@ -7,7 +7,7 @@ import type { SourceId } from './sources';
  * numeric value from another instrument is never used to decide applicability: each
  * instrument keeps its own entry, trigger and denominator.
  */
-export const RULE_MATRIX_VERSION = 'rules-2026-12-07.1' as const;
+export const RULE_MATRIX_VERSION = 'rules-2026-12-07.2' as const;
 export const RULE_MATRIX_AS_OF = '2026-12-07' as const;
 
 export type Authority =
@@ -30,9 +30,11 @@ export type RuleKind = 'use-permission' | 'numeric-limit' | 'spatial-limit' | 't
 export type Implementation = 'scalar' | 'checker-geometry' | 'evidence-gate' | 'not-modeled';
 
 /** as-reported: content taken from research citing the primary page.
+ *  inspected-secondary: numbers read by the integration owner from the cited pages of a
+ *    professional-secondary consolidation; primary Gazette text NOT independently verified.
  *  declared-assumption: project's conservative reading, must be shown.
  *  content-not-extracted: rule known to exist; numbers not in this matrix. */
-export type ContentStatus = 'as-reported' | 'declared-assumption' | 'content-not-extracted';
+export type ContentStatus = 'as-reported' | 'inspected-secondary' | 'declared-assumption' | 'content-not-extracted';
 
 export interface RuleCitation {
   readonly sourceId: SourceId;
@@ -101,6 +103,31 @@ export const PARAMS = {
     trafficLoopM: 6,
     clearanceM: 6,
     farMax: 10,
+  },
+  /**
+   * MR55 content read from the ASA consolidation mr43-55-upd68.pdf, printed pp. 7, 9, 10
+   * (PDF indices 6, 8, 9), inspected 2026-12-07 by the integration owner. Kept separate
+   * from PARAMS.bma even where the numbers coincide: each instrument keeps its own
+   * trigger, datum and denominator.
+   */
+  mr55: {
+    /** §33: exterior open space >= fraction x LARGEST FLOOR of the building (not site area, not GFA). */
+    openSpaceResidential: { num: 30, den: 100 },
+    openSpaceNonResidential: { num: 10, den: 100 },
+    /** §44: height at a point <= 2 x horizontal perpendicular distance to the opposite boundary of the nearest public road. */
+    roadHeightFactor: 2,
+    /** §41 setback from public road. */
+    setback: {
+      narrowRoadBelowRowM: 6,
+      narrowCentrelineM: 3,
+      qualifyingBelowRowM: 10,
+      qualifyingCentrelineM: 6,
+      midBandMaxRowM: 20,
+      midBandDivisor: 10,
+      wideNearBoundaryM: 2,
+      qualifyingStoreysOver: 2,
+      qualifyingHeightOverM: 8,
+    },
   },
 } as const;
 
@@ -433,45 +460,66 @@ export const RULE_MATRIX: { readonly [K in RuleId]: RuleDefinition<K> } = {
     title: 'MR55 §41 road setback (checked alongside BMA §50)',
     authority: 'national-ministerial',
     kind: 'spatial-limit',
-    implementation: 'not-modeled',
-    content: 'content-not-extracted',
-    appliesWhen: 'Applies jointly with BMA §50 per BMA permit form.',
-    requirement: 'Numeric content not extracted into this matrix.',
+    implementation: 'checker-geometry',
+    content: 'inspected-secondary',
+    appliesWhen: 'Building adjoining a public road. Applies jointly with BMA §50 per BMA permit form; evaluated separately.',
+    requirement:
+      'ROW < 6 m: 3 m from road centreline. Qualifying buildings (higher than two storeys or > 8 m, and the listed commercial/public/etc. categories): ROW < 10 m: 6 m from centreline; 10 <= ROW <= 20 m: ROW/10 from the near ROW boundary; ROW > 20 m: 2 m from the near ROW boundary.',
     citations: [
-      { sourceId: 'mr55', page: '9', clause: '§41' },
+      { sourceId: 'mr55', page: '9-10', clause: '§41 (ASA consolidation, PDF indices 8-9, inspected 2026-12-07)' },
       { sourceId: 'bmaPermitForm', page: '4', clause: 'pp. 4-6' },
     ],
     ratifiedByCandidate: R,
-    notes: ['Not warning-only: stays open until extracted and implemented.'],
+    notes: [
+      'Source is a professional-secondary consolidation; primary Gazette text not independently verified.',
+      'Category membership (commercial/public/etc.) of condo/office is not modeled: a building not qualifying by storeys/height is treated as indeterminate (conditional), never as non-qualifying.',
+      'Non-qualifying building on ROW >= 6 m: no §41 distance asserted; result stays unknown.',
+      'Width interval spanning branches -> conditional with every branch listed (rule is non-monotone).',
+      'Uses the legal centreline/near boundary alignments independently measured by the checker.',
+    ],
   },
   'mr55.road-height': {
     id: 'mr55.road-height',
-    title: 'MR55 §§44-46 road-width height',
+    title: 'MR55 §44 road-width height (2:1 to opposite boundary of nearest public road)',
     authority: 'national-ministerial',
     kind: 'spatial-limit',
-    implementation: 'not-modeled',
-    content: 'content-not-extracted',
-    appliesWhen: 'Applies jointly with BMA §49 per BMA permit form.',
-    requirement: 'Numeric content and wider-road exceptions not extracted into this matrix.',
+    implementation: 'checker-geometry',
+    content: 'inspected-secondary',
+    appliesWhen: 'Every point of every building, single declared public frontage only. Applies jointly with BMA §49; evaluated separately.',
+    requirement:
+      'Height at any point <= 2 x horizontal perpendicular distance from that point to the opposite boundary of the nearest public road. Vertical datum is road level or constructed ground; the lower (more restrictive) is used.',
     citations: [
-      { sourceId: 'mr55', page: '9', clause: '§§44-46' },
+      { sourceId: 'mr55', page: '9-10', clause: '§44 (ASA consolidation, PDF indices 8-9, inspected 2026-12-07)' },
+      { sourceId: 'mr55', page: '9-10', clause: '§§45-46 two-road / corner cases (not modeled)' },
       { sourceId: 'bmaPermitForm', page: '4', clause: 'pp. 4-6' },
     ],
     ratifiedByCandidate: R,
-    notes: [],
+    notes: [
+      'Source is a professional-secondary consolidation; primary Gazette text not independently verified.',
+      'MR68-inserted exception for separately classified rooftop structures is NOT claimed: every mass, incl. parapets and roof structures, is checked.',
+      '§§45-46 (two roads, corners) outside single-frontage scope; no exemption presumed. Unknown/second frontage or missing alignment -> unknown/conditional.',
+      'Declared scope assumption: with single-frontage evidence the declared frontage road is taken as the nearest public road.',
+      'Perpendicular foot must lie within the authenticated far alignment extent; otherwise conditional.',
+    ],
   },
   'mr55.open-space-largest-floor': {
     id: 'mr55.open-space-largest-floor',
-    title: 'MR55 §33 open space (largest floor denominator)',
+    title: 'MR55 §33 exterior open space (largest floor denominator)',
     authority: 'national-ministerial',
     kind: 'numeric-limit',
-    implementation: 'not-modeled',
-    content: 'content-not-extracted',
-    appliesWhen: 'Always (per research).',
-    requirement: 'Denominator = largest floor area; percentages not extracted into this matrix.',
-    citations: [{ sourceId: 'mr55', page: '7', clause: '§33' }],
+    implementation: 'checker-geometry',
+    content: 'inspected-secondary',
+    appliesWhen: 'Per building.',
+    requirement:
+      'Exterior open space >= 30/100 x largest floor area of the building (residential / collective residential) or 10/100 x largest floor area (non-residential).',
+    citations: [{ sourceId: 'mr55', page: '7', clause: '§33 (ASA consolidation, PDF index 6, inspected 2026-12-07)' }],
     ratifiedByCandidate: R,
-    notes: [],
+    notes: [
+      'Source is a professional-secondary consolidation; primary Gazette text not independently verified.',
+      'Denominator is the LARGEST FLOOR, distinct from BMA §52 (land) and C-5 OSR (total floor area).',
+      'Largest floor = largest counted floor outline of the building incl. below-grade plates (conservative); open space = parcel minus roofed projection.',
+      'More than one building, or an unsupported roof union -> unknown (allocation of shared open space not modeled).',
+    ],
   },
   'mr55.building-separation': {
     id: 'mr55.building-separation',

@@ -44,7 +44,19 @@ describe('checker report and independent areas', () => {
     const r = checkConcept(site, c);
     expect(r).toMatchObject({ contractVersion: CONTRACT_VERSION, revision: 7, inputHash: site.inputHash, conceptId: c.id });
     expect(r.overall).toMatchObject({ status: 'conditional', modeledChecksPass: true, failing: [] });
-    expect(r.overall.open).toEqual(expect.arrayContaining(['site.area-reconciliation', 'mr55.road-height', 'mr55.road-setback']));
+    expect(r.overall.open).toEqual(expect.arrayContaining(['site.area-reconciliation']));
+    // MR55 §§41/44/33 are now evaluated by the checker. Hand derivations:
+    //  §41: 3 storeys qualify; ROW 12 -> 12/10 = 1.2 m from near boundary y=0; front at y=6.
+    //  §44: min(road -1, ground 0) = -1; parapet front y=9, far y=-12 -> -1 + 2 × 21 = 41.
+    //  §33: largest floor 20 × 20 = 400; condo 30/100 -> 120; open 2575.
+    expect(r.overall.open).not.toContain('mr55.road-height');
+    expect(r.overall.open).not.toContain('mr55.road-setback');
+    expect(r.overall.open).not.toContain('mr55.open-space-largest-floor');
+    expect(result(r, 'mr55.road-setback')).toMatchObject({ status: 'pass', actual: exact(6), producedBy: 'independent-checker' });
+    expect(result(r, 'mr55.road-setback').limit?.max).toBeCloseTo(1.2, 12);
+    expect(result(r, 'mr55.road-height')).toMatchObject({ status: 'pass', actual: exact(13), limit: exact(41), margin: 28 });
+    const mr55Open = result(r, 'mr55.open-space-largest-floor');
+    expect(mr55Open).toMatchObject({ status: 'pass', actual: exact(expected.open), limit: exact(120), producedBy: 'independent-checker' });
     expect(r.classifications).toMatchObject([{ buildingId: 'A', mr33: 'not-triggered', bmaLarge: 'not-triggered' }]);
 
     expect(result(r, 'c5.far')).toMatchObject({ status: 'pass', actual: exact(expected.counted), limit: exact(expected.farLimit) });
@@ -213,7 +225,25 @@ describe('signed ROW height, finite extent and setbacks', () => {
     const site = makeSite(undefined, undefined, exact(12), -12, -5, exact(-36));
     const r = checkConcept(site, makeConcept(site));
     expect(result(r, 'bma.road-height')).toMatchObject({ status: 'fail', actual: exact(13), limit: exact(6), margin: -7 });
-    expect(r.overall.failing).toEqual(['bma.road-height']);
+    // MR55 §44 uses min(road -36, ground 0) = -36, so it fails independently with the same plane.
+    expect(result(r, 'mr55.road-height')).toMatchObject({ status: 'fail', actual: exact(13), limit: exact(6), margin: -7 });
+    expect(r.overall.failing).toEqual(['bma.road-height', 'mr55.road-height']);
+  });
+
+  it('applies the more restrictive MR55 §44 datum when the road is above constructed ground', () => {
+    // Road datum +3: BMA §49 limit at the parapet = 3 + 2 × 21 = 45 (margin 32).
+    // MR55 §44 uses min(+3, ground 0) = 0: limit 42, margin 29.
+    const site = makeSite(undefined, undefined, exact(12), -12, -5, exact(3));
+    const r = checkConcept(site, makeConcept(site));
+    expect(result(r, 'bma.road-height')).toMatchObject({ status: 'pass', limit: exact(45), margin: 32 });
+    expect(result(r, 'mr55.road-height')).toMatchObject({ status: 'pass', limit: exact(42), margin: 29 });
+    // A 43 m single-storey block with its front at y=9 (21 m from far y=-12), road datum +15.5:
+    // BMA 15.5 + 2 × 21 = 57.5 passes; MR55 min(15.5, 0) + 42 = 42 fails by 1 m.
+    const high = makeSite(undefined, undefined, exact(12), -12, -5, exact(15.5));
+    const t = checkConcept(high, lowBuilding(high, 9, 43));
+    expect(result(t, 'bma.road-height')).toMatchObject({ status: 'pass', limit: exact(57.5), margin: 14.5 });
+    expect(result(t, 'mr55.road-height')).toMatchObject({ status: 'fail', actual: exact(43), limit: exact(42), margin: -1 });
+    expect(result(t, 'mr55.road-height').reasons.join(' ')).toMatch(/rooftop-structure exception not claimed/);
   });
 
   it('keeps a straddling road datum conditional and accepts exact equality', () => {
@@ -358,6 +388,78 @@ describe('signed ROW height, finite extent and setbacks', () => {
     });
     expect(result(checkConcept(site, build(3, 9.001)), 'bma.private-side-openings')).toMatchObject({
       status: 'pass', actual: exact(3), limit: exact(3), margin: 0,
+    });
+  });
+});
+
+describe('MR55 §33 largest-floor open space and §41 qualification (independent checker)', () => {
+  // Parcel 26 × top; single-storey 25 × 40 = 1000 m² block at (0.5, 5)–(25.5, 45).
+  // Largest floor = 1000. Open = 26·top − 1000. Condo 30/100 -> 300; office 10/100 -> 100.
+  function openCase(top: number, use: 'condo' | 'office') {
+    const base = makeSite(rectangle(0, 0, 26, top), 26 * top);
+    const site: NormalizedSite = use === 'office'
+      ? { ...base, input: { ...base.input, use: 'office', officeOperatingAreaM2: illustrative(exact(1000)) } }
+      : base;
+    const b = singleStorey(rectangle(0.5, 5, 25.5, 45), 7);
+    const concept: Concept = {
+      ...makeConcept(site), use,
+      buildings: [{ ...b, floors: b.floors.map((f) => ({ ...f, use })) }],
+      ground: { hardscape: [], planting: [], access: [] },
+      producerSummary: { countedAreaM2: 1000, roofedProjectionM2: 1000, plantingM2: 0 },
+    };
+    return checkConcept(site, concept);
+  }
+
+  it('passes at exact equality (open 300 = 30/100 × 1000) and keeps its denominator distinct from land and GFA', () => {
+    const r = openCase(50, 'condo');
+    expect(result(r, 'mr55.open-space-largest-floor', 'A')).toMatchObject({
+      status: 'pass', actual: exact(300), limit: exact(300), margin: 0, producedBy: 'independent-checker',
+    });
+    // Same open space against BMA §52 land (30/100 × 1300 = 390) fails; C-5 OSR (3/100 × 1000 = 30) passes.
+    expect(result(r, 'bma.open-space-land')).toMatchObject({ status: 'fail', limit: exact(390) });
+    expect(result(r, 'c5.osr')).toMatchObject({ status: 'pass', limit: exact(30) });
+  });
+
+  it('fails just below the condo threshold and passes the office 10/100 fraction on the same geometry', () => {
+    // Parcel 26 × 49.5 = 1287 -> open 287.
+    expect(result(openCase(49.5, 'condo'), 'mr55.open-space-largest-floor', 'A')).toMatchObject({
+      status: 'fail', actual: exact(287), limit: exact(300), margin: -13,
+    });
+    expect(result(openCase(49.5, 'office'), 'mr55.open-space-largest-floor', 'A')).toMatchObject({
+      status: 'pass', actual: exact(287), limit: exact(100), margin: 187,
+    });
+  });
+
+  it('keeps §33 unknown when several buildings share the open space', () => {
+    const site = makeSite();
+    const report = checkConcept(site, {
+      ...makeConcept(site),
+      buildings: [singleStorey(rectangle(15, 6, 35, 26), 7, 'A'), singleStorey(rectangle(38, 6, 44, 12), 7, 'B')],
+      ground: { hardscape: [], planting: [], access: [] },
+      producerSummary: { countedAreaM2: 436, roofedProjectionM2: 436, plantingM2: 0 },
+    });
+    expect(result(report, 'mr55.open-space-largest-floor', 'A').status).toBe('unknown');
+    expect(result(report, 'mr55.open-space-largest-floor', 'B').status).toBe('unknown');
+  });
+
+  it('never treats a low building as non-qualifying under §41 (category list not modeled)', () => {
+    // ROW 5.999: BMA §50 non-qualifying 1-storey 7 m block passes 3 m from centreline y=-2.
+    // MR55 §41 cannot exclude the listed categories, so 3 m vs 6 m stays conditional.
+    const narrow = makeSite(undefined, undefined, exact(5.999), -5.999, -2);
+    const low = checkConcept(narrow, lowBuilding(narrow, 1, 7));
+    expect(result(low, 'bma.road-setback')).toMatchObject({ status: 'pass', actual: exact(3) });
+    const mr55 = result(low, 'mr55.road-setback');
+    expect(mr55.status).toBe('conditional');
+    expect(mr55.reasons.join(' ')).toMatch(/category membership/);
+    // Above 8 m the building qualifies by height: ROW 12 -> 1.2 m from near boundary; front at 6 passes.
+    const site = makeSite();
+    expect(result(checkConcept(site, lowBuilding(site, 6, 8.001)), 'mr55.road-setback')).toMatchObject({
+      status: 'pass', actual: exact(6),
+    });
+    // ROW 9.999 qualifying: 6 m from actual centreline y=-4; front 1 -> 5 m fails.
+    const lt10 = makeSite(undefined, undefined, exact(9.999), -9.999, -4);
+    expect(result(checkConcept(lt10, relocateFront(lt10, 1)), 'mr55.road-setback')).toMatchObject({
+      status: 'fail', actual: exact(5), limit: exact(6), margin: -1,
     });
   });
 });

@@ -18,7 +18,7 @@ Baseline as reported: Bangkok Comprehensive Plan 2556, published 2013-05-16 and 
 ## Conditional gates and non-claims
 - An interval that straddles a limit is `conditional`. Rules take the adverse bound automatically (FAR uses the smallest area, land open space the largest). A §50 width interval that spans branches is `conditional` and lists both branches, because the rule is non-monotone.
 - An indeterminate trigger turns a would-be fail into `conditional`. A pass stays a pass only because it holds whether or not the rule applies.
-- Rules whose content was not extracted (MR55 §41, §§44–46, §33; MR33 §6; MR69) always emit `unknown` when they apply.
+- Rules whose content was not extracted (MR33 §6; MR69) always emit `unknown` when they apply. For MR55 §33, §41 and §44, see ADR 0003. §§45–46 remain unmodeled.
 - Site evidence gates: zone membership, deed/trace reconciliation (non-surveyed traces are always conditional, with no tolerance asserted), single frontage, aggregate after subdivision, transport reservation (ข 56/ข 57), Naradhiwas, CAAT and EIA. Unknown evidence gives `unknown`.
 - A stricter number from one instrument is never used to decide another instrument's applicability.
 - `summarize()` returns at best `conditional` with `modeledChecksPass: true`.
@@ -33,4 +33,4 @@ Baseline as reported: Bangkok Comprehensive Plan 2556, published 2013-05-16 and 
 `rules/siteEvidence.ts` records reported values only. For 313 Silom: C-5-6, 5,212 m² aggregate over two parcels, ~64 m frontage, 34 m ROW / 24 m carriageway, and a location point, all `secondary` from the 2026-05-14 appraisal. Sala Daeng is recorded at 9.00 m ROW and Convent at 15.20 m ROW (BMA study, `secondary`). The parcel boundary, legal ROW lines, road datum, route continuity, CAAT and EIA are explicitly `unknown`. The repository contains **no parcel coordinates**. Test fixtures are synthetic, use `scenario: 'illustrative'`, and sit near (0, 0) or in abstract metres.
 
 ## Known gaps
-MR55 numeric content. MR33 §6 percentage. BMA §53 geometric details and the §48 branch choice. The exact §50 qualifying class. CAAT datum conversion. Station geometry. Parking/basement exemptions. Tolerance for deed vs trace. All page numbers need candidate verification.
+Superseded in part by ADR 0003: MR55 §33, §41 and §44 are now encoded from an inspected professional-secondary consolidation and evaluated by the checker. They remain unratified. Remaining gaps: MR33 §6 percentage. BMA §53 geometric details and the §48 branch choice. The exact §50 qualifying class. CAAT datum conversion. Station geometry. Parking/basement exemptions. Tolerance for deed vs trace. All page numbers need candidate verification.

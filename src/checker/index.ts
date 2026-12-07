@@ -3,7 +3,8 @@ import {
   type CheckReport, type CheckResult, type Concept, type Evidenced, type NormalizedSite, type Range, type RuleId, type RuleMeasures,
 } from '../contracts';
 import {
-  atLeast, atMost, buildReport, classifyBuilding, gate, gateByTrigger, PARAMS, RULE_MATRIX_VERSION, summarize, triggerAny,
+  atLeast, atMost, buildReport, classifyBuilding, gate, gateByTrigger, mr55OpenSpaceCheck, mr55OpenSpaceFraction, PARAMS,
+  RULE_MATRIX_VERSION, summarize, triggerAny,
 } from '../rules';
 import { accessContext, accessStrip, rearWalkway, roadsideAccess, trafficLoop } from './access';
 import { boundaryClearances } from './clearance';
@@ -11,7 +12,7 @@ import { areaBounds, exactScale, finiteRange } from './exact';
 import { area2 } from './geometry';
 import {
   agreesWithClaim, buildingSubject, InvalidProposal, readConcept, readSite, SITE, validateIdentity,
-  type ConceptGeometry, type SiteGeometry,
+  type BuildingGeometry, type ConceptGeometry, type SiteGeometry,
 } from './model';
 import { readRoad, roadHeight, roadSetback } from './road';
 
@@ -51,6 +52,49 @@ function claimFailures(concept: Concept, counted: Range, roof: Range, planting: 
   return checks.flatMap(([label, claim, range]) => agreesWithClaim(claim, range) ? [] : [
     `Producer ${label} claim ${String(claim)} m² disagrees with the independent interval [${range.min}, ${range.max}] m².`,
   ]);
+}
+
+/**
+ * MR55 §33: exterior open space >= 30/100 (collective residential) or 10/100
+ * (non-residential) of the building's LARGEST FLOOR. The largest floor is measured
+ * independently from the exact floor outlines (all counted plates, incl. below grade,
+ * which can only enlarge the denominator). The limit is enclosed outward.
+ */
+function mr55OpenSpace(
+  building: BuildingGeometry, geometry: ConceptGeometry, open: Range, use: Concept['use'], grade: RuleMeasures['geometryGrade'],
+): CheckResult {
+  const id = 'mr55.open-space-largest-floor';
+  const subject = buildingSubject(building.measures.buildingId);
+  if (geometry.roof === null) {
+    return gate(id, subject, 'unknown', [grade], ['Overlapping non-nested roof footprints require a polygon union outside the modeled scope.'], checker);
+  }
+  if (geometry.buildings.length > 1) {
+    return gate(id, subject, 'unknown', [grade], ['Allocation of shared open space between several buildings under MR55 §33 is not modeled.'], checker);
+  }
+  if (geometry.mixedUse) {
+    return gate(id, subject, 'unknown', [grade], ['Mixed-use floors leave the residential / non-residential §33 fraction unresolved.'], checker);
+  }
+  const largest2 = building.floors.reduce((best, { region }) => {
+    const a = area2(region);
+    return a > best ? a : best;
+  }, 0n);
+  const largest = areaBounds(largest2);
+  const rho = mr55OpenSpaceFraction(use);
+  const limit = exactScale(largest, rho.num, rho.den);
+  if (!finiteRange(largest, 0) || !finiteRange(limit, 0)) {
+    return gate(id, subject, 'unknown', [grade], ['The largest-floor limit exceeds the finite numerical range.'], checker);
+  }
+  const scalar = mr55OpenSpaceCheck(subject, use, open, largest, [grade]);
+  return {
+    ...atLeast({
+      ruleId: id, subject, actual: open, limit, units: 'm2', inputGrades: [grade],
+      reasons: [
+        scalar.reasons[0]!,
+        `Largest floor outline of this building: [${largest.min}, ${largest.max}] m²; open space is parcel trace minus roofed projection.`,
+      ],
+    }),
+    producedBy: checker,
+  };
 }
 
 function withOutwardLimits(report: CheckReport, m: RuleMeasures): CheckReport {
@@ -162,6 +206,7 @@ function makeReport(site: NormalizedSite, concept: Concept, parcel: SiteGeometry
     const boundary = boundaryClearances(b, parcel.parcel, road, grade, geometry.buildings.length);
     const classification = classifyBuilding(b.measures);
     let setback = roadSetback(b, road, grade);
+    let mr55Setback = roadSetback(b, road, grade, 'mr55');
     let privateSides = boundary.privateSides;
     if (b.storeyScope.length > 0) {
       results.push(gate('c5.far', subject, 'unknown', [grade], b.storeyScope, checker));
@@ -169,11 +214,15 @@ function makeReport(site: NormalizedSite, concept: Concept, parcel: SiteGeometry
     if (b.floors.some(({ floor }) => floor.level < 0)) {
       const reason = 'Below-grade storeys make the legal storey-count qualification uncertain.';
       if (setback.status === 'pass' || setback.status === 'fail') setback = { ...setback, status: 'conditional', reasons: [...setback.reasons, reason] };
+      if (mr55Setback.status === 'pass' || mr55Setback.status === 'fail') {
+        mr55Setback = { ...mr55Setback, status: 'conditional', reasons: [...mr55Setback.reasons, reason] };
+      }
       if (privateSides.status === 'pass' || privateSides.status === 'fail') {
         privateSides = { ...privateSides, status: 'conditional', reasons: [...privateSides.reasons, reason] };
       }
     }
     results.push(roadHeight(b, road, grade), setback, roadsideAccess(access), boundary.ring, privateSides);
+    results.push(roadHeight(b, road, grade, 'mr55'), mr55Setback, mr55OpenSpace(b, geometry, open, concept.use, grade));
     if (concept.use === 'office') results.push(rearWalkway(access));
     if (classification.mr33 !== 'not-triggered') {
       results.push(...[accessStrip(access), trafficLoop(access), boundary.mr33Clearance()].map((r) =>

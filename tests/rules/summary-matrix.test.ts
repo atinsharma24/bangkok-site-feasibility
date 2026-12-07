@@ -31,7 +31,10 @@ const passing = measures({
   plantingM2: exact(200),
   overlays: { ...measures().overlays, caatMaxHeightM: known(exact(50), 'illustrative') },
 });
-const geometryRules: RuleId[] = ['bma.road-height', 'bma.road-setback', 'bma.roadside-access', 'bma.clear-ring', 'bma.private-side-openings'];
+const geometryRules: RuleId[] = [
+  'bma.road-height', 'bma.road-setback', 'bma.roadside-access', 'bma.clear-ring', 'bma.private-side-openings',
+  'mr55.road-height', 'mr55.road-setback', 'mr55.open-space-largest-floor',
+];
 
 describe('overall assessment never claims unconditional compliance', () => {
   it('scalar results alone: placeholders keep modeled checks unresolved', () => {
@@ -40,15 +43,29 @@ describe('overall assessment never claims unconditional compliance', () => {
     expect(o.status).toBe('conditional');
     expect(o.modeledChecksPass).toBe(false);
     expect(o.open).toContain('bma.road-height');
+    // MR55 §§41/44/33 are checker-geometry rules: per-building placeholders until the checker runs.
+    for (const id of ['mr55.road-height', 'mr55.road-setback', 'mr55.open-space-largest-floor'] as const) {
+      expect(results.find((r) => r.ruleId === id), id).toMatchObject({
+        status: 'unknown', producedBy: 'placeholder', subject: { kind: 'building', buildingId: 'b1' },
+      });
+    }
+  });
+
+  it('a missing MR55 checker result keeps modeled checks unresolved (no silent pass)', () => {
+    const partial = geometryRules.filter((id) => id !== 'mr55.open-space-largest-floor');
+    const report = buildReport({ revision: 7, inputHash: 'h', conceptId: 'c1', measures: passing, checkerResults: partial.map((id) => checkerPass(id)) });
+    expect(report.overall.modeledChecksPass).toBe(false);
+    expect(report.overall.open).toContain('mr55.open-space-largest-floor');
   });
 
   it('all modeled checks pass -> still conditional, with open gates and unratified rules listed', () => {
     const report = buildReport({ revision: 7, inputHash: 'h', conceptId: 'c1', measures: passing, checkerResults: geometryRules.map((id) => checkerPass(id)) });
     expect(report.overall.modeledChecksPass).toBe(true);
     expect(report.overall.status).toBe('conditional');
-    expect(report.overall.open).toEqual(expect.arrayContaining(['mr55.road-setback', 'mr55.road-height', 'mr55.open-space-largest-floor', 'site.area-reconciliation']));
-    expect(report.overall.unratifiedRules.length).toBeGreaterThan(0);
+    expect(report.overall.open).toEqual(expect.arrayContaining(['site.area-reconciliation']));
+    expect(report.overall.unratifiedRules).toEqual(expect.arrayContaining(['mr55.road-setback', 'mr55.road-height', 'mr55.open-space-largest-floor']));
     expect(report.overall.statement).toMatch(/not a compliance determination/);
+    expect(report.overall.statement).toMatch(/Not all applicable regulations are covered/);
     expect(report.overall.statement).toMatch(/Illustrative scenario/);
     expect(report).toMatchObject({ revision: 7, inputHash: 'h', contractVersion: CONTRACT_VERSION, ruleMatrixVersion: RULE_MATRIX_VERSION });
   });
