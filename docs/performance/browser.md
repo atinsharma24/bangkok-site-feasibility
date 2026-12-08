@@ -48,4 +48,14 @@ The serial edits are followed by a separate concave burst of three ROW edits. Th
 
 ## Production browser benchmark results
 
-**Pending a Mac production-build run.** The repair environment has no local build and the sandbox denied Chrome launch and loopback listen in the prior attempt. Record the benchmarked revision and repair diff, browser and machine, completed sample counts, p50 and p95 timings with target verdicts, runtime diagnostics and screenshot review after the full run.
+Measured on 8 December 2026 at application/benchmark commit `e9fde71356a0301529f426f0efbb45cd7a518f55`, Apple M4, Node 26.13.0, Chromium 158.0.8127.108, headless SwiftShader. The full command above completed with exit status 0 and all 65 timed observations; the smoke invocation also passed.
+
+Times in milliseconds (p50 / p95):
+
+| Scenario | To result DOM | Source-load/draw checkpoint | Envelope compute | Design generation |
+| --- | ---: | ---: | ---: | ---: |
+| Cold load (5) | 327.5 / 1804.0 | 577.2 / 2125.5 | 4.5 / 6.7 | 2.1 / 2.4 |
+| Default parcel edits (30) | 16.4 / 18.7 | 142.0 / 164.1 | 0.3 / 0.8 | 0.7 / 1.4 |
+| Concave parcel edits (30) | 16.8 / 18.4 | 64.9 / 81.1 | 0.7 / 1.8 | 0.5 / 1.0 |
+
+All stated timing targets were met, including cold visual-readiness proxy p95 of 2,125.5 ms against 3,000 ms. These are local headless observations, not network-load or physical-GPU measurements. The default parcel produced two checked conditional alternatives. The 943 m² interactive concave fixture returned no checked alternatives, which is a legitimate search outcome, not evidence of site infeasibility. Separate CPU fixtures in [feasibility.md](feasibility.md) exercise concave and complex geometry with two alternatives. The browser checks also passed revision/hash matching, burst input coalescing, invalid-width recovery, and inner-edge envelope withholding. No page exceptions, external requests, or WebGL context losses were recorded across the six browser contexts; desktop and mobile had no horizontal document overflow. The 1440×900 and 390×844 screenshots were captured. The application was also inspected separately on the same production code at both viewport sizes. These checks do not substitute for anonymous acceptance on a public host.

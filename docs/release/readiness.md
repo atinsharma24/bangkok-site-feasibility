@@ -1,6 +1,6 @@
 # Release readiness
 
-Reviewed application snapshot `3fa19d85c18e0cc8239fe712c1dba8554e8cd484`. The local build and test gate passed. The latest integrated application at `5e7437b` passed 249 automated tests and nine real Chrome tests on 8 December 2026. Public distribution is pending attribution/download verification on the intended host, final production browser checks, and publication approval. The release scope is an illustrative, single-zone screening demo.
+Reviewed application snapshot `3fa19d85c18e0cc8239fe712c1dba8554e8cd484`. The local build and test gate passed. The latest integrated application at `5e7437b` passed 249 automated tests and nine real Chrome tests on 8 December 2026. Public distribution is pending attribution/download verification on the intended host, publication approval. The release scope is an illustrative, single-zone screening demo.
 
 ## Release checklist
 
@@ -11,8 +11,8 @@ Reviewed application snapshot `3fa19d85c18e0cc8239fe712c1dba8554e8cd484`. The lo
 | Static security and privacy | **Artifact and source checks passed locally** | No matches for common credential formats or absolute local-path patterns in the five tracked public files and ten built files. Browser network and host behavior remain open. See [static review](#static-security-and-privacy). |
 | Data permissions and attribution | **Source license confirmed; host verification pending** | Both pinned collections declare ODbL-1.0. The app has direct license and notice links; the notice identifies upstream contributors and links the full extracts under ODbL. Verify actual hosted notice and anonymous downloads. See [data release gate](#data-license-and-attribution-gate). |
 | Site and rule claims | **Illustrative only** | Production uses a synthetic parcel with assumed frontage and ROW. Regulatory interpretations remain unratified. Maintain the reported, assumed and unknown distinctions in the UI and in release copy. A documented-site claim requires the evidence in the [site matrix](#site-evidence-matrix). [Frozen contract](../adr/0001-initial-frozen-contract.md) · [Provenance](../adr/0002-rule-matrix-and-provenance.md) · [MR55 inspection](../adr/0003-mr55-road-and-open-space.md) · [Current screening](../adr/0004-low-rise-screening-and-checker.md) |
-| Local Chrome suite | **Passed independently** | Nine tests passed in real Chrome at `5e7437b` (23.3 s). Production-build timings and runtime probe results are pending. [Browser benchmark](../performance/browser.md#production-browser-benchmark-results) |
-| Anonymous browser and deployed artifact | **Pending** | The local production preview attempt failed to bind `127.0.0.1:4173` with `EPERM`. Verify the preview in an environment that can serve the build, then repeat the browser and HTTP checks against the exact release URL after approval to distribute. [Anonymous acceptance](#anonymous-acceptance) |
+| Local Chrome suite | **Passed independently** | Nine tests passed in real Chrome at `5e7437b` (23.3 s). The full production browser benchmark at `e9fde71` passed all 65 observations and timing targets. [Browser benchmark](../performance/browser.md#production-browser-benchmark-results) |
+| Anonymous browser and deployed artifact | **Pending** | Local production preview passed desktop/mobile smoke and full benchmark checks. Both data hashes matched the manifest. Repeat the browser and HTTP checks against the exact public release URL after approval to distribute. [Anonymous acceptance](#anonymous-acceptance) |
 
 ## Static security and privacy
 
