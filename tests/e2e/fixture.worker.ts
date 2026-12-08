@@ -56,7 +56,7 @@ const result = ({ revision, site }: WorkerRequest, width: number): WorkerRespons
   };
   const reports: CheckReport[] = [{
     contractVersion: CONTRACT_VERSION, ruleMatrixVersion: 'test-fixture',
-    conceptId: concept.id, revision, inputHash,
+    conceptId: concept.id, revision, inputHash: width === 10 ? 'different-fixture-input' : inputHash,
     classifications: [],
     results: [
       far,
@@ -78,7 +78,7 @@ const result = ({ revision, site }: WorkerRequest, width: number): WorkerRespons
       ],
       exclusions: [],
       unsupported: [{ ruleId: 'site.zone-membership', reason: 'Synthetic fixture; zone membership unknown.' }],
-      areaUpperBoundM2: exact(land * 10),
+      areaUpperBoundM2: exact(width === 6 ? 0 : land * 10),
     },
     concepts: width === 6 ? [] : [concept],
     reports: width === 6 ? [] : reports,

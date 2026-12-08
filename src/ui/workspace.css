@@ -70,22 +70,19 @@ main, section, div, aside { min-width: 0; }
 .workspace-location { border-left: 1px solid var(--line); padding-left: 24px; }
 .workspace-location h1 { font-size: 17px; line-height: 1.2; letter-spacing: -.027em; font-weight: 720; }
 .workspace-location p { margin-top: 4px; font-size: 12px; color: var(--muted); }
-.workspace-status { display: grid; justify-items: end; gap: 4px; }
+.workspace-status { display: grid; justify-items: end; }
 .status-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  color: #674915;
-  background: #f8eed8;
-  border: 1px solid #ebd8af;
+  color: #344e45;
+  background: #edf3ed;
+  border: 1px solid #d5e0d7;
   border-radius: 20px;
   padding: 5px 10px;
-  white-space: nowrap;
+  text-align: center;
 }
-.status-label i { width: 6px; height: 6px; border-radius: 50%; background: #a76b21; }
-.status-detail { color: #344e45; font-size: 12px; font-weight: 600; text-align: right; }
+.status-label[data-tone="pending"] { color: #365b7c; background: #e8eef4; border-color: #d1dce6; }
+.status-label[data-tone="error"] { color: #922f3c; background: #f8e7e7; border-color: #ebcacc; }
 .fixture-label {
   flex: 0 0 auto;
   padding: 6px 18px;
@@ -274,13 +271,13 @@ main, section, div, aside { min-width: 0; }
   flex-wrap: wrap;
   gap: 3px 9px;
   padding: 3px 6px;
-  background: #fcfdf9cc;
+  background: #fcfdf9f7;
   border-radius: 4px;
-  font-size: 10px;
-  color: #41574f;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #344e45;
 }
-.map-attribution a { color: inherit; text-decoration: none; }
-.map-attribution a:hover { text-decoration: underline; }
+.map-attribution a { color: #21584b; text-underline-offset: 2px; }
 .map-workspace .maplibregl-ctrl-bottom-right { z-index: 1; }
 .map-workspace .maplibregl-ctrl-scale {
   margin: 0 19px 15px 0;
@@ -481,7 +478,7 @@ main, section, div, aside { min-width: 0; }
 .result-placeholder { display: grid; gap: 7px; padding: 14px 0 0; }
 .result-placeholder h3, .result-heading h3 { font-size: 16px; letter-spacing: -.02em; }
 .result-placeholder p, .result-empty { color: var(--muted); font-size: 12px; line-height: 1.45; }
-.result-placeholder button, .result-actions button, .envelope-note button, .empty-panel button {
+.result-placeholder button, .result-actions button, .envelope-note button, .empty-panel button, .concept-comparison button {
   padding: 6px 10px;
   color: #21584b;
   border: 1px solid #cbdcd1;
@@ -492,7 +489,8 @@ main, section, div, aside { min-width: 0; }
   min-height: 31px;
 }
 .result-placeholder button { margin-top: 7px; }
-.result-placeholder button:hover, .result-actions button:hover, .envelope-note button:hover, .empty-panel button:hover { background: #e8f1e7; }
+.result-placeholder button:hover, .result-actions button:hover, .envelope-note button:hover, .empty-panel button:hover,
+.concept-comparison button:hover { background: #e8f1e7; }
 .result-placeholder button:disabled, .envelope-note button:disabled { opacity: .55; }
 .pending-text { display: flex; align-items: center; gap: 6px; }
 .pending-text span { width: 8px; height: 8px; border-radius: 100%; background: #4c9b78; }
@@ -500,6 +498,41 @@ main, section, div, aside { min-width: 0; }
 .candidate-outcome { display: grid; gap: 3px; font-size: 12px; line-height: 1.4; }
 .candidate-outcome p { color: var(--muted); }
 .result-empty p + p { margin-top: 3px; }
+.concept-comparison {
+  table-layout: fixed;
+  border-spacing: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.concept-comparison caption { padding-bottom: 5px; text-align: left; font-weight: 700; }
+.concept-comparison th, .concept-comparison td {
+  padding: 6px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.concept-comparison thead th, .concept-comparison tbody th { background: #f1f6ef; }
+.concept-comparison thead th:first-child { width: 32%; border-top-left-radius: 6px; }
+.concept-comparison thead th:last-child { border-top-right-radius: 6px; }
+.concept-comparison tbody tr:last-child th { border-bottom-left-radius: 6px; }
+.concept-comparison tbody th, .concept-comparison td { border-top: 1px solid var(--line); }
+.concept-comparison td { font-variant-numeric: tabular-nums; }
+.concept-comparison tfoot td { color: var(--muted); }
+.concept-comparison th[scope="row"] { color: #344e45; font-size: 11px; }
+.concept-comparison button { display: block; margin-top: 5px; padding-inline: 7px; }
+.concept-comparison button[aria-pressed="true"], .concept-comparison button[aria-pressed="true"]:hover {
+  background: #235e51;
+  border-color: #235e51;
+  color: #fff;
+}
+.concept-comparison summary { cursor: pointer; color: #21584b; text-decoration: underline; text-underline-offset: 2px; }
+.concept-comparison ul { margin: 3px 0 0; padding: 0; list-style: none; font-size: 11px; }
+.concept-comparison li + li { margin-top: 5px; }
+.concept-comparison small { display: block; color: var(--muted); font-size: 10px; }
 .metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -525,6 +558,8 @@ main, section, div, aside { min-width: 0; }
 .envelope-note { line-height: 1.45; }
 .envelope-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
 .envelope-note p { margin-top: 5px; color: var(--muted); }
+.envelope-note .screened-share { border-left: 2px solid #7ba697; padding-left: 7px; }
+.screened-share strong { color: var(--ink); }
 .envelope-note .road-conditional { color: #674515; }
 .check-overview small { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
 .result-limitations { font-size: 11px; color: var(--muted); }
@@ -596,8 +631,7 @@ main, section, div, aside { min-width: 0; }
   .workspace-location h1 { font-size: 14px; }
   .workspace-location p { margin: 0; font-size: 10px; }
   .workspace-status { grid-area: status; }
-  .status-label { font-size: 9px; padding: 4px 6px; }
-  .status-detail { font-size: 11px; }
+  .status-label { font-size: 11px; padding: 4px 6px; }
   .workspace-layout { display: flex; flex-direction: column; }
   .map-workspace { flex: 0 0 auto; min-height: 350px; height: min(58dvh, 520px); }
   .map-top { top: 12px; }

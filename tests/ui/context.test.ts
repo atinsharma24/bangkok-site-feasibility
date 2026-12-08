@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { LngLat } from '../../src/contracts';
-import { contextOutsideParcel, contextProperties, parseBuildings, parseRoads } from '../../src/map/context';
+import { contextAssetUrl, contextOutsideParcel, contextProperties, parseBuildings, parseRoads } from '../../src/map/context';
 
 const box = (left: number, bottom: number, right: number, top: number): LngLat[] =>
   [[left, bottom], [right, bottom], [right, top], [left, top]];
@@ -9,6 +9,16 @@ const feature = (name: string, outer: LngLat[]) => ({
 });
 
 describe('local Overture context', () => {
+  it('uses the app base for bundled attribution and map assets', () => {
+    vi.stubEnv('BASE_URL', '/demo/');
+    try {
+      expect(contextAssetUrl('ATTRIBUTION.md')).toBe('/demo/data/ATTRIBUTION.md');
+      expect(contextAssetUrl('segment.geojson')).toBe('/demo/data/segment.geojson');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('prefers positive height, otherwise floors, then explicitly neutral estimated height', () => {
     expect(contextProperties({ height: 47, num_floors: 3, source_records: [{ dataset: 'OpenStreetMap' }] }))
       .toMatchObject({ heightM: 47, heightBasis: 'recorded', provenance: 'osm' });

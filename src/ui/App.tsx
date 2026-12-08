@@ -43,6 +43,7 @@ export function App({
   const [wantsDocumented, setWantsDocumented] = useState(false);
   const [documentedUse, setDocumentedUse] = useState<UseType>();
   const [conceptId, setConceptId] = useState('');
+  const [conceptCameraRequest, setConceptCameraRequest] = useState(0);
   const [focusRequest, setFocusRequest] = useState(0);
   const sidebarContent = useRef<HTMLDivElement>(null);
   const documented = hasDocumentedEvidence(documentedSite) ? documentedSite : undefined;
@@ -150,13 +151,27 @@ export function App({
     document.title = 'Bangkok Feasibility | Illustrative Silom Parcel';
   }, []);
 
+  const computeError = delivery.kind === 'failed' || response?.type === 'error' || (response?.type === 'result' && !consistent);
   const status = editing ? 'Editing parcel'
     : needsEdge || (isIllustrative && width === null) ? 'Scenario incomplete'
     : delivery.kind === 'unavailable' ? 'Worker unavailable'
-    : delivery.kind === 'failed' || response?.type === 'error' || (response?.type === 'result' && !consistent) ? 'Compute error'
+    : computeError ? 'Compute error'
     : delivery.kind === 'pending' ? 'Computing scenario'
     : response?.type === 'invalid-input' ? 'Invalid scenario'
     : result ? (selected ? 'Checked concept available' : 'No checked concept') : 'Ready for input';
+  const statusTone = computeError || delivery.kind === 'unavailable' || response?.type === 'invalid-input' ? 'error'
+    : delivery.kind === 'pending' ? 'pending' : 'neutral';
+
+  function selectConcept(id: string) {
+    setConceptId(id);
+    setView('concept');
+  }
+
+  function viewConceptIn3D(id: string) {
+    setInteraction('idle');
+    selectConcept(id);
+    setConceptCameraRequest((value) => value + 1);
+  }
 
   return (
     <main className="app">
@@ -170,8 +185,7 @@ export function App({
           <p>{isIllustrative ? 'Bangkok, Thailand · Approximate reference location' : 'Bangkok, Thailand · C-5-6'}</p>
         </div>
         <div className="workspace-status">
-          <span className="status-label"><i aria-hidden="true" /> Concept-stage conditional</span>
-          <span className="status-detail" role="status" data-testid="compute-status">{status}</span>
+          <span className="status-label" data-tone={statusTone} role="status" data-testid="compute-status">{status}</span>
         </div>
       </header>
       {fixtureLabel && <div className="fixture-label">{fixtureLabel}</div>}
@@ -180,7 +194,7 @@ export function App({
           isIllustrative={isIllustrative} edgeIndex={draft.edgeIndex} view={displayedView} interaction={interaction}
           envelope={envelopeAvailable ? result?.envelope : undefined} concept={selected?.concept}
           roadStatus={road?.status} fixture={!!fixtureLabel}
-          focusRequest={focusRequest}
+          focusRequest={focusRequest} conceptCameraRequest={conceptCameraRequest}
           onParcel={changeParcel} onEdge={changeEdge} onInteraction={changeInteraction} onView={setView} />
         <aside className="sidebar" aria-label="Feasibility panel">
           <div className="sidebar-tabs" role="tablist" aria-label="Feasibility panel sections">
@@ -290,7 +304,8 @@ export function App({
                   {result ? (
                     <ResultSummary checked={checked} selected={selected} envelope={result.envelope} warnings={result.warnings}
                       envelopeAvailable={envelopeAvailable} road={road} candidates={candidateOutcome(result, checked.length)} fixture={!!fixtureLabel}
-                      onSelect={(id) => { setConceptId(id); setView('concept'); }}
+                      nominalFar={nominalFar} activeConceptId={displayedView === 'concept' ? selected?.concept.id : undefined}
+                      onSelect={selectConcept} onView3D={viewConceptIn3D}
                       showEnvelope={() => setView('envelope')} showConcept={() => setView('concept')} showChecks={reviewChecks} />
                   ) : (
                     <section className="result-placeholder" aria-label="Feasibility result">
@@ -300,15 +315,15 @@ export function App({
                         : width === null && isIllustrative ? <p>Enter a valid scenario ROW width to continue.</p>
                         : delivery.kind === 'unavailable' ? <p>The feasibility worker is unavailable in this build. Drawing, scenario inputs and context layers are available.</p>
                         : delivery.kind === 'pending' ? <p className="pending-text"><span aria-hidden="true" /> Computing the current scenario…</p>
-                        : delivery.kind === 'failed' || response?.type === 'error' ? (
+                        : computeError ? (
                           <div role="alert">
-                            <p>{delivery.kind === 'failed' ? delivery.message : response?.type === 'error' && response.message}</p>
+                            <p>{delivery.kind === 'failed' ? delivery.message : response?.type === 'error' ? response.message
+                              : 'The worker returned an envelope for a different input.'}</p>
                             <button type="button" onClick={() => setAttempt((value) => value + 1)}>Retry computation</button>
                           </div>
                         ) : response?.type === 'invalid-input' ? (
                           <div role="alert"><p>Revise the inputs below before computing again.</p><Issues issues={response.issues} /></div>
-                        ) : response?.type === 'result' ? <p role="alert">The worker returned an envelope for a different input. Retry after checking the worker integration.</p>
-                        : null}
+                        ) : null}
                     </section>
                   )}
                 </div>

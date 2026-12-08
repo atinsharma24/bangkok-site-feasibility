@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { CONTRACT_VERSION, exact, known, type CheckReport, type CheckResult, type Concept, type ResultResponse, type XYPolygon } from '../../src/contracts';
 import { createCoordinates, BANGKOK_UI_PROJECTION, parcelArea } from '../../src/map/coordinates';
 import { conceptFeatures, envelopeFeatures } from '../../src/map/features';
 import { PARAMS } from '../../src/rules/matrix';
+import { ResultSummary } from '../../src/ui/Results';
 import {
-  candidateOutcome, checkedConcepts, conceptMetrics, nominalFarCeilingM2, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
+  candidateOutcome, checkedConcepts, conceptMetrics, nominalFarCeilingM2, screenedFarShare, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
 } from '../../src/ui/resultMetrics';
 import { buildScenario, demoDraft } from '../../src/ui/scenario';
 import { computeFeasibility } from '../../src/worker/computeFeasibility';
@@ -75,15 +78,60 @@ describe('result display adapter', () => {
     expect(checkedConcepts({ ...result, concepts: [{ ...concept, inputHash: 'other' }] })).toEqual([]);
   });
 
+  it('keeps the valid option when another report has a mismatched identity and withholds ambiguous reports', () => {
+    const second = { ...concept, id: 'test-broad-block', kind: 'broad-lower-block' as const };
+    const secondReport = { ...report, conceptId: second.id, inputHash: 'previous-input' };
+    const partial = { ...result, concepts: [concept, second], reports: [report, secondReport] };
+    expect(checkedConcepts(partial)).toEqual([{ concept, report }]);
+    expect(candidateOutcome(partial, 1).generatedAndChecked).toBeUndefined();
+    expect(checkedConcepts({ ...result, reports: [report, { ...report, results: [] }] })).toEqual([]);
+    expect(checkedConcepts({ ...result, reports: [{ ...report, contractVersion: 'other-version' }] })).toEqual([]);
+  });
+
   it('uses checked GFA and the range of site areas in the FAR denominator', () => {
     const metrics = conceptMetrics({ concept, report });
     expect(metrics.gfa).toEqual(exact(500));
     expect(metrics.far!.min).toBeCloseTo(500 / 750);
     expect(metrics.far!.max).toBeCloseTo(500 / 600);
     expect(metrics.planOpen).toEqual(exact(350));
+    expect(metrics.footprint).toBe(25 * 10);
     expect(metrics.planting).toEqual(exact(0));
     expect(metrics.roof).toBe(18);
     expect(metrics.highest).toBe(19);
+    expect(metrics.storeys).toBe(2);
+    const failedClaim = { ...report, results: [], overall: { ...report.overall, failing: ['site.area-reconciliation' as const] } };
+    expect(conceptMetrics({ concept, report: failedClaim })).toMatchObject({
+      footprint: undefined, gfa: undefined, planOpen: undefined,
+    });
+  });
+
+  it('compares the screened bound with the nominal traced FAR ceiling, retaining ranges and zeroes', () => {
+    const ceiling = nominalFarCeilingM2(1_000);
+    expect(screenedFarShare({ min: 2_500, max: 3_750 }, ceiling)).toEqual({ min: 25, max: 37.5 });
+    expect(screenedFarShare(exact(0), ceiling)).toEqual(exact(0));
+    expect(screenedFarShare(exact(1_500), 1_000)).toEqual(exact(150));
+    expect(screenedFarShare(undefined, ceiling)).toBeUndefined();
+    expect(screenedFarShare(exact(1_000), undefined)).toBeUndefined();
+    expect(screenedFarShare(exact(1_000), 0)).toBeUndefined();
+    expect(screenedFarShare({ min: 500, max: 100 }, ceiling)).toBeUndefined();
+  });
+
+  it('explains the capacity percentage and grid alignment without requiring a second concept', () => {
+    const checked = checkedConcepts(result);
+    const noop = () => {};
+    const summary = {
+      checked, selected: checked[0], envelope: result.envelope, envelopeAvailable: true, road: undefined,
+      candidates: candidateOutcome(result, checked.length), warnings: [], fixture: false,
+      onSelect: noop, onView3D: noop, showEnvelope: noop, showConcept: noop, showChecks: noop,
+    };
+    const markup = renderToStaticMarkup(createElement(ResultSummary, { ...summary, nominalFar: 12_500 }));
+    expect(markup).toContain('4% of the nominal FAR ceiling.');
+    expect(markup).toContain('Capacity above 22 m is outside this screening.');
+    expect(markup).toContain('Concept footprints are grid-aligned regardless of frontage orientation.');
+    expect(markup).toContain('Checked concept');
+    expect(markup).not.toContain('Compare checked concepts');
+    const missingCeiling = renderToStaticMarkup(createElement(ResultSummary, summary));
+    expect(missingCeiling).toContain('The share of the nominal FAR ceiling requires a positive traced site area.');
   });
 
   it('maps output bands and masses with their separate base and top elevations', () => {
@@ -110,6 +158,7 @@ describe('result display adapter', () => {
     expect(SCREENING_AREA_CAP_M2).toBe(9_995);
     expect(response.envelope.slices.at(-1)?.topZ).toBe(SCREENING_HEIGHT_CAP_M);
     expect(response.envelope.areaUpperBoundM2).toEqual(exact(SCREENING_AREA_CAP_M2));
+    expect(screenedFarShare(response.envelope.areaUpperBoundM2, nominalFarCeilingM2(traced))?.max).toBeCloseTo(20.549, 3);
     expect(PARAMS.mr33.highRiseRoofDeckAtLeastM).toBe(23);
     expect(PARAMS.mr33.extraLargeAreaAtLeastM2).toBe(10_000);
     expect(candidateOutcome(response, checkedConcepts(response).length)).toEqual({

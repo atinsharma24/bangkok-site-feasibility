@@ -54,7 +54,7 @@ export function Evidence({ isIllustrative, site, projection, parcelCitations }: 
     <div className="panel-content evidence-content">
       <div className="panel-heading">
         <h2>Evidence &amp; limitations</h2>
-        <p>Concept-stage conditional. Site evidence, modeled assumptions, and open regulatory conditions are shown below.</p>
+        <p>Site evidence, modeled assumptions, and open regulatory conditions.</p>
       </div>
       {isIllustrative ? (
         <section className="evidence-group">

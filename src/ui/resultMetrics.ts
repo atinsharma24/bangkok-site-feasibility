@@ -1,4 +1,4 @@
-import type { CheckReport, Concept, Envelope, Range, ResultResponse, RuleId, SiteInput } from '../contracts';
+import { CONTRACT_VERSION, type CheckReport, type Concept, type Envelope, type Range, type ResultResponse, type RuleId, type SiteInput } from '../contracts';
 import { COUNTED_AREA_CAP_M2 } from '../geometry/envelope';
 import { PARAMS } from '../rules/matrix';
 
@@ -11,6 +11,18 @@ export const SCREENING_HEIGHT_CAP_M = PARAMS.mr33.highRiseRoofDeckAtLeastM - 1;
 
 export function nominalFarCeilingM2(traceAreaM2: number): number | undefined {
   return Number.isFinite(traceAreaM2) && traceAreaM2 > 0 ? traceAreaM2 * PARAMS.c5.farMax : undefined;
+}
+
+export function screenedFarShare(
+  upperBoundM2: Range | undefined, nominalCeilingM2: number | undefined,
+): Range | undefined {
+  if (!upperBoundM2 || !Number.isFinite(upperBoundM2.min) || !Number.isFinite(upperBoundM2.max)
+    || upperBoundM2.min < 0 || upperBoundM2.max < upperBoundM2.min
+    || nominalCeilingM2 === undefined || !Number.isFinite(nominalCeilingM2) || nominalCeilingM2 <= 0) return;
+  return {
+    min: upperBoundM2.min / nominalCeilingM2 * 100,
+    max: upperBoundM2.max / nominalCeilingM2 * 100,
+  };
 }
 
 export function roadScreening(site: SiteInput | null, envelope?: Envelope) {
@@ -39,7 +51,12 @@ export function candidateOutcome(result: ResultResponse, retained: number) {
 export function checkedConcepts(result: ResultResponse): CheckedConcept[] {
   const belongs = (entry: { revision: number; inputHash: string }) =>
     entry.revision === result.revision && entry.inputHash === result.inputHash;
-  const reports = new Map(result.reports.filter(belongs).map((report) => [report.conceptId, report]));
+  const reports = new Map<string, CheckReport | undefined>();
+  for (const report of result.reports) {
+    if (belongs(report) && report.contractVersion === CONTRACT_VERSION) {
+      reports.set(report.conceptId, reports.has(report.conceptId) ? undefined : report);
+    }
+  }
   return result.concepts.flatMap((concept) => {
     const report = reports.get(concept.id);
     return report && belongs(concept) ? [{ concept, report }] : [];
@@ -58,8 +75,11 @@ export function conceptMetrics({ concept, report }: CheckedConcept) {
     : undefined;
   const maxBuildingValue = (key: 'roofDeckZ' | 'highestZ' | 'storeys') =>
     concept.buildings.length ? Math.max(...concept.buildings.map((building) => building[key])) : undefined;
+  const footprint = concept.producerSummary?.roofedProjectionM2;
   return {
     far, gfa, gfaLimit,
+    footprint: Number.isFinite(footprint) && footprint >= 0 && !report.overall.failing.includes('site.area-reconciliation')
+      ? footprint : undefined,
     planOpen: row('c5.osr')?.actual,
     landOpen: row('bma.open-space-land')?.actual,
     planting: row('c5.planting')?.actual,
