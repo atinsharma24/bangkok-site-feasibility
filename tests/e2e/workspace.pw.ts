@@ -372,7 +372,13 @@ test('compares both checked designs, selects their 3D views, and links to bundle
   await expect(notice).toHaveAttribute('href', '/data/ATTRIBUTION.md');
   const localNotice = await page.request.get('/data/ATTRIBUTION.md');
   expect(localNotice.ok()).toBe(true);
-  expect(await localNotice.text()).toContain('The final distribution requirements remain open.');
+  const noticeText = await localNotice.text();
+  expect(noticeText).toContain('https://stac.overturemaps.org/2026-11-18.0/buildings/building/collection.json');
+  expect(noticeText).toContain('https://stac.overturemaps.org/2026-11-18.0/transportation/segment/collection.json');
+  expect(noticeText).toContain('[building.geojson](building.geojson)');
+  expect(noticeText).toContain('[segment.geojson](segment.geojson)');
+  expect(noticeText).toContain('Open Database License 1.0');
+  expect(noticeText).toContain('not a legal opinion or independent verification of every upstream content right.');
 
   await page.setViewportSize({ width: 320, height: 800 });
   await expect(comparison).toBeVisible();
