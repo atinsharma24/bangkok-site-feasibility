@@ -128,10 +128,14 @@ function contextCollection<G extends Shape | Path>(
 export const parseBuildings = (value: unknown): BuildingContext => contextCollection(value, shape);
 export const parseRoads = (value: unknown): RoadContext => contextCollection(value, route);
 
+export function contextAssetUrl(file: string): string {
+  return `${import.meta.env.BASE_URL}data/${file}`;
+}
+
 export async function fetchContext<T>(
   kind: ContextKind, parse: (value: unknown) => T, signal: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(`/data/${kind}.geojson`, { signal });
+  const response = await fetch(contextAssetUrl(`${kind}.geojson`), { signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   if (response.headers.get('Content-Type')?.includes('text/html')) throw new Error('Local GeoJSON file unavailable.');
   return parse(await response.json());

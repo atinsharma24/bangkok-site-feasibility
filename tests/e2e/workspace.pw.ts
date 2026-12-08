@@ -102,6 +102,7 @@ test('keeps just the most recent queued edit and never displays the stale worker
   await widthInput(page).fill('9');
   await widthInput(page).fill('24');
   await expect(status(page)).toHaveText('Computing scenario');
+  await expect(status(page)).toHaveAttribute('data-tone', 'pending');
   await expect(page.getByText('1,440 m²', { exact: true })).toHaveCount(0);
   await expect(page.getByText('1,080 m²', { exact: true })).toBeVisible();
   await expect(observed).toHaveAttribute('data-requests', '[34,16,24]');
@@ -134,6 +135,7 @@ test('reports invalid inputs, worker errors and a valid result with no checked c
   await expect(page.getByText('Synthetic invalid-alignment case from the test fixture.')).toBeVisible();
   await widthInput(page).fill('8');
   await expect(status(page)).toHaveText('Compute error');
+  await expect(status(page)).toHaveAttribute('data-tone', 'error');
   await expect(page.getByRole('button', { name: 'Retry computation' })).toBeVisible();
   await widthInput(page).fill('6');
   await expect(status(page)).toHaveText('No checked concept');
@@ -315,4 +317,96 @@ test('withholds the production screening envelope for an inner notch frontage an
   await expect(mapView(page, 'Envelope')).toBeEnabled();
   await mapView(page, 'Envelope').click();
   await expect(map.getByText('Road setback and height screening conditional')).toBeVisible();
+});
+
+test('compares both checked designs, selects their 3D views, and links to bundled map attribution', async ({ page }) => {
+  await page.route('**/data/segment.geojson', (route) => route.fulfill({ status: 404 }));
+  await page.goto('/');
+  const result = currentResult(page);
+  const comparison = result.getByRole('table', { name: 'Compare checked concepts' });
+  const select = result.getByRole('combobox', { name: 'Checked concept' });
+  const broadView = comparison.getByRole('button', { name: 'View 3D for Broad lower block · 1' });
+  const steppedView = comparison.getByRole('button', { name: 'View 3D for Stepped block · 2' });
+  const cells = (name: string) => comparison.getByRole('row')
+    .filter({ has: page.getByRole('rowheader', { name, exact: true }) }).getByRole('cell');
+
+  await expect(result.getByText(/Concept footprints are grid-aligned regardless of frontage orientation/)).toBeVisible();
+  await expect(cells('Top height')).toHaveText(['9.6 m', '15.6 m']);
+  await expect(cells('Most storeys')).toHaveText(['3', '5']);
+  await expect(cells('Assessment')).toHaveText(['Conditional', 'Conditional']);
+  for (const row of ['Counted floor area', 'Modeled roofed footprint', 'C-5 open space']) {
+    await expect(cells(row)).toHaveText([/^\d.* m²$/, /^\d.* m²$/]);
+  }
+  await expect(comparison.getByText(/Broad lower block.* has the lower top height/)).toBeVisible();
+  const firstOpen = cells('Open rules').first();
+  await firstOpen.locator('summary').click();
+  const zone = firstOpen.getByRole('listitem').filter({ hasText: 'Parcel lies wholly inside C-5-6' });
+  await expect(zone.getByText('Unknown', { exact: true })).toBeVisible();
+  await firstOpen.locator('summary').click();
+
+  await expect(result.locator('.envelope-note')).toContainText('20.5% of the nominal FAR ceiling');
+  await expect(result.locator('.envelope-note')).toContainText('Capacity above 22 m is outside this screening.');
+  await expect(page.locator('.nominal-far')).toContainText('≈ 48,640 m²');
+
+  await steppedView.click();
+  await expect(select.locator('option:checked')).toHaveText('Stepped block · 2');
+  await expect(mapView(page, 'Concept')).toHaveAttribute('aria-pressed', 'true');
+  await expect(steppedView).toHaveAttribute('aria-pressed', 'true');
+  const map = mapWorkspace(page);
+  await map.getByRole('button', { name: 'Switch to plan camera' }).click();
+  await expect(map.getByRole('button', { name: 'Switch to 3D camera' })).toBeVisible();
+  await broadView.click();
+  await expect(select.locator('option:checked')).toHaveText('Broad lower block · 1');
+  await expect(map.getByRole('button', { name: 'Switch to plan camera' })).toBeVisible();
+  await expect(broadView).toHaveAttribute('aria-pressed', 'true');
+  await expect(steppedView).toHaveAttribute('aria-pressed', 'false');
+  await expect(result.locator('.metrics dd').first()).toHaveText(await cells('Counted floor area').first().innerText());
+
+  const attribution = map.getByRole('navigation', { name: 'Map data attribution' });
+  await expect(map.getByRole('alert').filter({ hasText: 'Local map context unavailable' })).toContainText('segment.geojson');
+  await expect(attribution.getByRole('link', { name: 'Overture Maps' })).toBeVisible();
+  await expect(attribution.getByRole('link', { name: '© OpenStreetMap contributors' })).toBeVisible();
+  await expect(attribution.getByRole('link', { name: 'ODbL 1.0 (declared)' }))
+    .toHaveAttribute('href', 'https://opendatacommons.org/licenses/odbl/1-0/');
+  const notice = attribution.getByRole('link', { name: 'Full data notice' });
+  await expect(notice).toHaveAttribute('href', '/data/ATTRIBUTION.md');
+  const localNotice = await page.request.get('/data/ATTRIBUTION.md');
+  expect(localNotice.ok()).toBe(true);
+  expect(await localNotice.text()).toContain('The final distribution requirements remain open.');
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(comparison).toBeVisible();
+  const broad = await broadView.boundingBox();
+  const stepped = await steppedView.boundingBox();
+  expect(broad!.x + broad!.width).toBeLessThan(stepped!.x);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await notice.scrollIntoViewIfNeeded();
+  await expect(notice).toBeInViewport();
+});
+
+test('shows a single checked design, explains a zero bound, and withholds a mismatched concept', async ({ page }) => {
+  await emptyLocalContext(page);
+  await page.goto(fixture);
+  const result = currentResult(page);
+  const comparison = result.getByRole('table', { name: 'Compare checked concepts' });
+  const select = result.getByRole('combobox', { name: 'Checked concept' });
+  await expect(select.locator('option')).toHaveCount(1);
+  await expect(comparison).toHaveCount(0);
+  await expect(result.getByText(/Concept footprints are grid-aligned/)).toBeVisible();
+  await expect(result.getByRole('button', { name: 'View concept' })).toBeEnabled();
+
+  await widthInput(page).fill('6');
+  await expect(status(page)).toHaveText('No checked concept');
+  await expect(result.locator('.envelope-note')).toContainText('0% of the nominal FAR ceiling');
+  await expect(result.locator('.envelope-note')).toContainText('The envelope allows zero counted floor area under the modeled limits.');
+  await expect(select).toHaveCount(0);
+  await expect(comparison).toHaveCount(0);
+
+  await widthInput(page).fill('10');
+  await expect(result.getByText('Generated and checked count unavailable')).toBeVisible();
+  await expect(result.getByText('Only concepts with a matching report for the current scenario are available.')).toBeVisible();
+  await expect(status(page)).toHaveText('No checked concept');
+  await expect(select).toHaveCount(0);
+  await expect(comparison).toHaveCount(0);
+  await expect(mapView(page, 'Concept')).toBeDisabled();
 });

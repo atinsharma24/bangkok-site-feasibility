@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import type { CheckResult, Envelope, ValidationIssue } from '../contracts';
+import type { CheckResult, Envelope, Range, ValidationIssue } from '../contracts';
 import { PARAMS, RULE_MATRIX } from '../rules/matrix';
 import { SourceLinks } from './Evidence';
 import { formatNumber, formatRange } from './format';
 import {
-  conceptMetrics, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
+  conceptMetrics, screenedFarShare, SCREENING_AREA_CAP_M2, SCREENING_HEIGHT_CAP_M,
   type candidateOutcome, type CheckedConcept, type roadScreening,
 } from './resultMetrics';
 
@@ -35,8 +35,93 @@ function measured(value: number | undefined, unit = ''): string {
   return value !== undefined ? `${formatNumber(value)}${unit ? ` ${unit}` : ''}` : '—';
 }
 
+function ConceptComparison({ checked, activeConceptId, onView }: {
+  checked: readonly CheckedConcept[];
+  activeConceptId?: string;
+  onView: (id: string) => void;
+}) {
+  const options = checked.map((entry, index) => ({
+    ...entry,
+    label: `${CONCEPT_LABEL[entry.concept.kind]} · ${index + 1}`,
+    metrics: conceptMetrics(entry),
+  }));
+  const [first, second] = options;
+  const firstHeight = first?.metrics.highest;
+  const secondHeight = second?.metrics.highest;
+  let comparison: string | undefined;
+  if (options.length === 2 && first && second && firstHeight !== undefined && secondHeight !== undefined
+    && formatNumber(firstHeight) !== formatNumber(secondHeight)) {
+    const [lower, taller] = firstHeight < secondHeight ? [first, second] : [second, first];
+    const lowerArea = lower.metrics.gfa;
+    const tallerArea = taller.metrics.gfa;
+    const areaComparison = lowerArea && tallerArea
+      ? lowerArea.max < tallerArea.min ? ' and less counted floor area'
+        : lowerArea.min > tallerArea.max ? ' and more counted floor area' : ''
+      : '';
+    comparison = `${lower.label} has the lower top height${areaComparison}.`;
+  }
+  return (
+    <table className="concept-comparison" aria-describedby={comparison ? 'concept-comparison-note' : undefined}>
+      <caption>Compare checked concepts</caption>
+      <thead>
+        <tr>
+          <th scope="col">Measure</th>
+          {options.map(({ concept, label }) => (
+            <th scope="col" key={concept.id}>
+              {label}
+              <button type="button" aria-label={`View 3D for ${label}`}
+                aria-pressed={activeConceptId === concept.id} onClick={() => onView(concept.id)}>View 3D</button>
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        <tr><th scope="row">Top height</th>{options.map(({ concept, metrics }) =>
+          <td key={concept.id}>{measured(metrics.highest, 'm')}</td>)}</tr>
+        <tr><th scope="row">Most storeys</th>{options.map(({ concept, metrics }) =>
+          <td key={concept.id}>{measured(metrics.storeys)}</td>)}</tr>
+        <tr><th scope="row">Counted floor area</th>{options.map(({ concept, metrics }) =>
+          <td key={concept.id}>{formatRange(metrics.gfa, 'm²')}</td>)}</tr>
+        <tr><th scope="row">Modeled roofed footprint</th>{options.map(({ concept, metrics }) =>
+          <td key={concept.id}>{measured(metrics.footprint, 'm²')}</td>)}</tr>
+        <tr><th scope="row">C-5 open space</th>{options.map(({ concept, metrics }) =>
+          <td key={concept.id}>{formatRange(metrics.planOpen, 'm²')}</td>)}</tr>
+        <tr><th scope="row">Assessment</th>{options.map(({ concept, report }) => (
+          <td key={concept.id}>
+            <span className="chip" data-grade={report.overall.status}>
+              {report.overall.status === 'fail' ? 'Fails checks' : 'Conditional'}
+            </span>
+            {report.overall.failing.length > 0 && <div>{report.overall.failing.length} failing rules</div>}
+          </td>
+        ))}</tr>
+        <tr><th scope="row">Open rules</th>{options.map(({ concept, report }) => (
+          <td key={concept.id}>{report.overall.open.length === 0 ? '0' : (
+            <details>
+              <summary aria-label={`${report.overall.open.length} open rules for ${CONCEPT_LABEL[concept.kind]}`}>
+                {report.overall.open.length} open
+              </summary>
+              <ul>{report.overall.open.map((id) => {
+                const statuses = [...new Set(report.results.filter(({ ruleId, status }) =>
+                  ruleId === id && (status === 'unknown' || status === 'conditional')).map(({ status }) => STATUS_LABEL[status]))];
+                return <li key={id}>{RULE_MATRIX[id]?.title ?? id}{statuses.length > 0 && <small>{statuses.join(' · ')}</small>}</li>;
+              })}</ul>
+            </details>
+          )}</td>
+        ))}</tr>
+      </tbody>
+      {comparison && <tfoot><tr><td colSpan={options.length + 1} id="concept-comparison-note">{comparison}</td></tr></tfoot>}
+    </table>
+  );
+}
+
+function percentage(value: Range) {
+  if (value.max > 0 && value.max < 0.05) return '<0.1%';
+  return `${formatRange(value)}%`;
+}
+
 export function ResultSummary({
-  checked, selected, envelope, envelopeAvailable, road, candidates, warnings, fixture, onSelect, showEnvelope, showConcept, showChecks,
+  checked, selected, envelope, envelopeAvailable, road, candidates, warnings, fixture, nominalFar,
+  activeConceptId, onSelect, onView3D, showEnvelope, showConcept, showChecks,
 }: {
   checked: readonly CheckedConcept[];
   selected?: CheckedConcept;
@@ -46,30 +131,37 @@ export function ResultSummary({
   candidates: ReturnType<typeof candidateOutcome>;
   warnings: readonly ValidationIssue[];
   fixture: boolean;
+  nominalFar?: number;
+  activeConceptId?: string;
   onSelect: (conceptId: string) => void;
+  onView3D: (conceptId: string) => void;
   showEnvelope: () => void;
   showConcept: () => void;
   showChecks: () => void;
 }) {
   const metrics = selected ? conceptMetrics(selected) : undefined;
   const otherWarnings = warnings.filter((issue) => !candidates.rejected.includes(issue));
-  const missingCandidates = candidates.generatedAndChecked === undefined
-    || candidates.generatedAndChecked < candidates.intended;
+  const upperBound = road?.status === 'unavailable' ? undefined : envelope.areaUpperBoundM2;
+  const share = screenedFarShare(upperBound, nominalFar);
   return (
     <section className="result-summary" aria-label="Current feasibility result">
       <div className="result-heading">
         <h3>Feasibility result</h3>
-        <span className="chip" data-grade={selected?.report.overall.status === 'fail' ? 'fail' : 'assumption'}>
-          {selected?.report.overall.status === 'fail' ? 'Fails modeled checks' : 'Concept-stage conditional'}
-        </span>
+        {selected && <span className="chip" data-grade={selected.report.overall.status}>
+          {selected.report.overall.status === 'fail' ? 'Fails modeled checks' : 'Concept-stage conditional'}
+        </span>}
       </div>
       <div className="candidate-outcome">
-        <strong>{candidates.generatedAndChecked ?? 'Unknown'} of {candidates.intended} intended candidates generated and independently checked</strong>
+        <strong>{candidates.generatedAndChecked === undefined
+          ? 'Generated and checked count unavailable'
+          : `${candidates.generatedAndChecked} of ${candidates.intended} intended candidates generated and independently checked`}</strong>
         <p>{checked.length} available · {candidates.rejected.length} reported rejected.</p>
         {candidates.rejected.length > 0 && <ul className="issues-list">
           {candidates.rejected.map(({ path, message }) => <li key={path}>{message}</li>)}
         </ul>}
-        {missingCandidates && <p>Reasons for missing candidates are unknown.</p>}
+        {candidates.generatedAndChecked === undefined
+          ? <p>Only concepts with a matching report for the current scenario are available.</p>
+          : candidates.generatedAndChecked < candidates.intended && <p>Reasons for missing candidates are unknown.</p>}
       </div>
       <div className="envelope-note">
         <div>
@@ -79,9 +171,19 @@ export function ResultSummary({
           </div>
           {road?.status === 'unavailable'
             ? <p>Envelope unavailable while road setback and height screening are unsupported.</p>
-            : <p>Modeled counted floor-area upper bound {formatRange(envelope.areaUpperBoundM2, 'm²')}.</p>}
+            : <p>Modeled counted floor-area upper bound {formatRange(upperBound, 'm²')}.</p>}
+          <p className="screened-share">{share
+            ? <><strong>{percentage(share)} of the nominal FAR ceiling.</strong>{share.max === 0
+              ? ' The envelope allows zero counted floor area under the modeled limits.'
+              : ' This bounds the low-rise search. Each checked concept has its own counted GFA.'}</>
+            : road?.status === 'unavailable'
+              ? 'The share of the nominal FAR ceiling is unavailable until road screening is supported.'
+              : !nominalFar
+                ? 'The share of the nominal FAR ceiling requires a positive traced site area.'
+                : 'The share of the nominal FAR ceiling is unavailable without a usable screened area bound.'}</p>
           {!fixture && <>
             <p>Computational caps are {formatNumber(SCREENING_HEIGHT_CAP_M)} m above construction ground for the envelope top and {formatNumber(SCREENING_AREA_CAP_M2, 0)} m² of counted floor area. The site’s legal development maximum remains undetermined.</p>
+            <p>Capacity above {formatNumber(SCREENING_HEIGHT_CAP_M)} m is outside this screening.</p>
             <p>MR33 thresholds are ≥{formatNumber(PARAMS.mr33.highRiseRoofDeckAtLeastM)} m for high-rise (roof deck above construction ground) and ≥{formatNumber(PARAMS.mr33.extraLargeAreaAtLeastM2, 0)} m² for extra-large (counted floor area in one building).</p>
           </>}
           {road?.status === 'conditional' && <p className="road-conditional">{road.reason}</p>}
@@ -89,6 +191,8 @@ export function ResultSummary({
       </div>
       {selected ? (
         <>
+          <p className="field-note">Concept footprints are grid-aligned regardless of frontage orientation. Heights are above construction ground.</p>
+          {checked.length > 1 && <ConceptComparison checked={checked} activeConceptId={activeConceptId} onView={onView3D} />}
           <label className="field">
             <span>Checked concept</span>
             <select value={selected.concept.id} onChange={(event) => onSelect(event.target.value)}>
@@ -107,7 +211,6 @@ export function ResultSummary({
             <div><dt>BMA land open space</dt><dd>{formatRange(metrics?.landOpen, 'm²')}</dd></div>
             <div><dt>Most storeys</dt><dd>{measured(metrics?.storeys)}</dd></div>
           </dl>
-          <p className="field-note">Concept heights are measured above construction ground.</p>
           <div className="result-actions">
             <button type="button" onClick={showConcept}>View concept</button>
             <button type="button" onClick={showChecks}>Review checks</button>
@@ -168,7 +271,7 @@ export function Checks({ selected, onBack }: { selected?: CheckedConcept; onBack
     <div className="panel-content">
       <div className="panel-heading">
         <h2>Rule checks</h2>
-        <p>Concept-stage conditional. Individual checks describe the modeled proposal and its input evidence.</p>
+        <p>Individual checks describe the modeled proposal and its input evidence.</p>
       </div>
       {report ? (
         <>

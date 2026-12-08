@@ -6,7 +6,7 @@ import type { Concept, Envelope, GeoPolygon, LngLat, SiteInput } from '../contra
 import { SITE_LOCATION } from '../ui/scenario';
 import { formatNumber } from '../ui/format';
 import { type Coordinates } from './coordinates';
-import { contextOutsideParcel, FLOOR_HEIGHT_M, NEUTRAL_HEIGHT_M, type ContextProperties } from './context';
+import { contextAssetUrl, contextOutsideParcel, FLOOR_HEIGHT_M, NEUTRAL_HEIGHT_M, type ContextProperties } from './context';
 import { startDrawing } from './drawing';
 import { conceptFeatures, EMPTY, envelopeFeatures, metricGrid, parcelEdges, siteShapes } from './features';
 import { CONTEXT_COLORS, workspaceStyle } from './style';
@@ -24,6 +24,7 @@ interface MapWorkspaceProps {
   readonly view: MapView;
   readonly interaction: Interaction;
   readonly focusRequest: number;
+  readonly conceptCameraRequest: number;
   readonly envelope?: Envelope;
   readonly concept?: Concept;
   readonly roadStatus?: 'unavailable' | 'conditional';
@@ -87,7 +88,10 @@ export function MapWorkspace(props: MapWorkspaceProps) {
   const [slice, setSlice] = useState<{ envelope: Envelope; index: number }>();
   const [feature, setFeature] = useState<{ properties: Partial<ContextProperties>; road: boolean }>();
   const { buildings, roads, retry } = useContextLayers();
-  const { coordinates, parcel, site, edgeIndex, view, isIllustrative, interaction, envelope, concept, focusRequest, roadStatus, fixture } = props;
+  const {
+    coordinates, parcel, site, edgeIndex, view, isIllustrative, interaction, envelope, concept, focusRequest,
+    conceptCameraRequest, roadStatus, fixture,
+  } = props;
   const reference = useMemo<LngLat>(() => {
     if (isIllustrative || !parcel.outer.length) return SITE_LOCATION;
     const point = boundsFor(parcel).getCenter();
@@ -198,7 +202,7 @@ export function MapWorkspace(props: MapWorkspaceProps) {
       camera(map.current, false);
       setPlan(false);
     }
-  }, [ready, view]);
+  }, [ready, view, conceptCameraRequest]);
 
   useEffect(() => {
     if (!ready || !map.current) return;
@@ -452,15 +456,17 @@ export function MapWorkspace(props: MapWorkspaceProps) {
             )}
           </div>
         </details>
-        <div className="map-attribution">
+        <nav className="map-attribution" aria-label="Map data attribution">
           {hasContext ? (
             <>
               <a href="https://overturemaps.org/" target="_blank" rel="noreferrer">Overture Maps</a>
               {isOsm && <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>}
             </>
           ) : <span>Local vector map</span>}
+          <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noreferrer">ODbL 1.0 (declared)</a>
+          <a href={contextAssetUrl('ATTRIBUTION.md')} target="_blank" rel="noreferrer">Full data notice</a>
           <span>MapLibre</span>
-        </div>
+        </nav>
       </div>
     </section>
   );
