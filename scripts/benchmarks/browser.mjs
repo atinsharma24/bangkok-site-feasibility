@@ -16,17 +16,19 @@ const expect = playwrightExpect.configure({ timeout: actionTimeout });
 const stages = ['normalize', 'envelope', 'generate', 'check'];
 const targets = { coldVisualReady: 3000, envelope: 100, generate: 500 };
 const dataFiles = ['building', 'segment'];
-const usage = 'Usage: node scripts/benchmarks/browser.mjs --output-dir /absolute/private/directory';
+const fullColdSamples = 5;
+const fullWidths = [6, 8, 10, 12, 16, 18, 20, 24, 30, 34];
+const usage = 'Usage: node scripts/benchmarks/browser.mjs --output-dir /absolute/private/directory [--smoke]';
 
 function installProbe() {
   const widthSelector = '[aria-label="Scenario ROW width (m)"]';
   const useSelector = '[name="development-use"]';
   const resultSelector = '[aria-label="Current feasibility result"]';
-  const layers = { site: 'parcel-fill', roads: 'context-road', buildings: 'context-building',
-    concept: 'concept-3d', envelope: 'envelope-3d' };
+  const sourceIds = new Set(['site', 'roads', 'buildings', 'concept', 'envelope']);
+  const activeView = () => document.querySelector('.map-views [aria-pressed="true"]')?.textContent ?? null;
   const longTasksSupported = PerformanceObserver.supportedEntryTypes.includes('longtask');
   const state = window.__browserBenchmark = {
-    edits: [], requests: [], responses: [], dom: [], frames: [], sources: {},
+    edits: [], requests: [], responses: [], dom: [], frames: [], sources: {}, lastDrawAt: null,
     longTasks: longTasksSupported ? [] : null, contextLosses: [], renderer: null,
   };
 
@@ -57,7 +59,7 @@ function installProbe() {
     const result = document.querySelector(resultSelector);
     const select = result?.querySelector('select');
     const snapshot = {
-      ...input(), mapReady: map?.dataset.mapReady === 'true',
+      ...input(), mapReady: map?.dataset.mapReady === 'true', view: activeView(),
       contextReady: !!map && !map.querySelector('.context-message, .context-alert'),
       status: document.querySelector('[data-testid="compute-status"]')?.textContent ?? null,
       hasResult: !!result, options: select ? [...select.options].map(({ value }) => value) : [],
@@ -66,7 +68,7 @@ function installProbe() {
     };
     const signature = JSON.stringify(snapshot);
     if (signature !== lastDom) {
-      const milestone = { ...snapshot, at: performance.now(), frameAt: null };
+      const milestone = { ...snapshot, index: state.dom.length, at: performance.now(), frameAt: null };
       state.dom.push(milestone);
       requestAnimationFrame(() => requestAnimationFrame(() => { milestone.frameAt = performance.now(); }));
       lastDom = signature;
@@ -83,21 +85,20 @@ function installProbe() {
 
   const postMessage = Worker.prototype.postMessage;
   const observedWorkers = new WeakSet();
-  const pendingMapMessages = new Map();
+  const pendingLoads = new WeakMap();
+  let loadOrder = 0;
 
-  function receive({ data }) {
+  function receive({ data, currentTarget }) {
     if (!data || typeof data !== 'object') return;
     const at = performance.now();
     if (data.type === '<response>') {
-      const message = pendingMapMessages.get(data.id);
-      pendingMapMessages.delete(data.id);
-      if (!message || data.error || data.data?.abandoned) return;
-      if (message.load) {
-        state.sources[message.source] = { ...message, loadedAt: at };
-      } else if (state.sources[message.source] === message.generation
-          && data.data?.buckets?.some((bucket) => bucket.layerIds?.includes(layers[message.source]))) {
-        // The tile worker returned a nonempty bucket for the relevant layer.
-        message.generation.tileAt ??= at;
+      const pending = pendingLoads.get(currentTarget);
+      const generation = pending?.get(data.id);
+      pending?.delete(data.id);
+      if (generation && state.sources[generation.source] === generation
+          && !data.error && data.data && !data.data.abandoned) {
+        generation.loadedAt = at;
+        generation.loadOrder = ++loadOrder;
       }
       return;
     }
@@ -109,6 +110,7 @@ function installProbe() {
         inputHash: data.inputHash,
         envelopeMatches: data.envelope.revision === data.revision && data.envelope.inputHash === data.inputHash,
         bands: data.envelope.slices.filter(({ allowed }) => allowed.length > 0).length,
+        envelopeFeatureCount: data.envelope.slices.reduce((sum, { allowed }) => sum + allowed.length, 0),
         areaUpperBoundM2: data.envelope.areaUpperBoundM2,
         timingsMs: data.timingsMs,
         concepts: data.concepts.map((concept) => {
@@ -134,7 +136,8 @@ function installProbe() {
   Worker.prototype.postMessage = function (message, ...rest) {
     const payload = message?.data;
     const source = payload?.source;
-    if (message?.type === 'compute' || Object.hasOwn(layers, source)) {
+    const sourceLoad = message?.type === 'LD' && payload?.type === 'geojson' && sourceIds.has(source);
+    if (message?.type === 'compute' || sourceLoad) {
       if (!observedWorkers.has(this)) {
         this.addEventListener('message', receive, true);
         observedWorkers.add(this);
@@ -153,31 +156,37 @@ function installProbe() {
           use: site.use, vertices: ring.length, concave: turns.some((turn) => turn < 0) && turns.some((turn) => turn > 0),
           farKey: far ? JSON.stringify([far.a, far.b]) : null,
         });
-      } else if (message.type === 'LD') {
-        const features = payload.data?.features ?? [];
-        const recorded = { source, load: true, at: performance.now(), featureCount: features.length };
+      } else {
+        // The pinned MapLibre build sends inline GeoJSON in LD. Its reply only
+        // acknowledges source ingestion, so identify the data from the post.
+        const postedAt = performance.now();
+        const features = payload.data?.type === 'FeatureCollection' && Array.isArray(payload.data.features)
+          ? payload.data.features : [];
+        const generation = { source, postedAt, loadedAt: null, featureCount: features.length };
         if (source === 'site') {
-          recorded.farKey = JSON.stringify(features.find(({ properties }) => properties.kind === 'far')?.geometry.coordinates ?? null);
+          const far = features.find(({ properties }) => properties?.kind === 'far')?.geometry?.coordinates;
+          generation.farKey = far ? JSON.stringify(far) : null;
+          generation.hasParcel = features.some(({ properties }) => properties?.kind === 'parcel');
         }
         if (source === 'concept') {
-          recorded.buildingIds = [...new Set(features.map(({ properties }) => properties.buildingId).filter(Boolean))];
+          generation.buildingIds = [...new Set(features.map(({ properties }) => properties?.buildingId).filter(Boolean))];
         }
-        pendingMapMessages.set(message.id, recorded);
-      } else if (['LT', 'RT'].includes(message.type)) {
-        const generation = state.sources[source];
-        if (generation) pendingMapMessages.set(message.id, { source, generation });
+        if (!pendingLoads.has(this)) pendingLoads.set(this, new Map());
+        pendingLoads.get(this).set(message.id, generation);
+        // Invalidate the previous acknowledgement as soon as a newer load posts.
+        state.sources[source] = generation;
       }
     }
-    if (message?.type === '<cancel>') pendingMapMessages.delete(message.id);
+    if (message?.type === '<cancel>') pendingLoads.get(this)?.delete(message.id);
     return Reflect.apply(postMessage, this, [message, ...rest]);
   };
 
   window.addEventListener('webglcontextlost', () => state.contextLosses.push(performance.now()), true);
   const drawElements = WebGL2RenderingContext.prototype.drawElements;
-  let awaitingFrame = false;
+  let drawInCurrentTask = false;
   WebGL2RenderingContext.prototype.drawElements = function (...args) {
     const result = Reflect.apply(drawElements, this, args);
-    if (!awaitingFrame && this.canvas.classList?.contains('maplibregl-canvas')) {
+    if (!drawInCurrentTask && this.canvas.classList?.contains('maplibregl-canvas')) {
       if (!state.renderer) {
         const info = this.getExtension('WEBGL_debug_renderer_info');
         state.renderer = {
@@ -186,11 +195,13 @@ function installProbe() {
         };
       }
       const drawAt = performance.now();
-      awaitingFrame = true;
-      requestAnimationFrame(() => {
-        awaitingFrame = false;
-        requestAnimationFrame(() => state.frames.push({ drawAt, at: performance.now() }));
-      });
+      const view = activeView();
+      // Preserve event order even if a source acknowledgement and a draw share a clock tick.
+      const draw = { drawAt, view, loadOrder };
+      state.lastDrawAt = drawAt;
+      drawInCurrentTask = true;
+      queueMicrotask(() => { drawInCurrentTask = false; });
+      requestAnimationFrame(() => requestAnimationFrame(() => state.frames.push({ ...draw, at: performance.now() })));
     }
     return result;
   };
@@ -231,6 +242,7 @@ const option = (page) => result(page).getByRole('combobox', { name: 'Checked con
 const width = (page) => page.getByRole('spinbutton', { name: 'Scenario ROW width (m)' });
 const status = (page) => page.getByTestId('compute-status');
 const drawnArea = (page) => page.locator('.site-facts').filter({ hasText: 'Drawn area' }).locator('strong').last();
+const panel = (page, name) => page.getByRole('tabpanel', { name, exact: true });
 
 async function observation(page, predicate, data) {
   const handle = await page.waitForFunction(predicate, data, { timeout: actionTimeout });
@@ -244,15 +256,18 @@ async function observation(page, predicate, data) {
 async function waitForResult(page, expected) {
   return observation(page, ({ after, row, use }) => {
     const { requests, responses, dom } = window.__browserBenchmark;
-    const request = requests.findLast((entry) => entry.at >= after && entry.row === row && entry.use === use);
-    if (!request) return false;
-    const response = responses.find((entry) => entry.revision === request.revision);
+    const request = requests.at(-1);
+    if (!request || request.at < after || request.row !== row || request.use !== use) return false;
+    const response = responses.findLast((entry) => entry.revision === request.revision);
     if (!response) return false;
     if (response.type !== 'result') return { request, response };
     const ids = response.concepts.map(({ id }) => id);
-    const milestone = dom.findLast((entry) => entry.at >= response.at && entry.row === row && entry.use === use
-      && entry.hasResult && JSON.stringify(entry.options) === JSON.stringify(ids)
-      && entry.status === (ids.length ? 'Checked concept available' : 'No checked concept'));
+    const matches = (entry) => entry?.at >= response.at && entry.row === row && entry.use === use
+      && entry.hasResult && entry.options.length === ids.length && ids.every((id, index) => entry.options[index] === id)
+      && (ids.length ? ids.includes(entry.selected) : entry.selected === null)
+      && entry.status === (ids.length ? 'Checked concept available' : 'No checked concept');
+    if (!matches(dom.at(-1))) return false;
+    const milestone = dom.find(matches);
     return milestone && { request, response, dom: milestone };
   }, expected);
 }
@@ -260,6 +275,7 @@ async function waitForResult(page, expected) {
 function checkResult(observed) {
   const { request, response, dom } = observed;
   assert.equal(response.type, 'result', JSON.stringify(response));
+  assert.equal(response.revision, request.revision);
   assert(response.envelopeMatches && response.inputHash, 'Envelope identity does not match the response');
   assert.equal(response.reportCount, response.concepts.length, 'Expected one independent report per concept');
   for (const key of stages) assert(Number.isFinite(response.timingsMs[key]) && response.timingsMs[key] >= 0);
@@ -268,49 +284,72 @@ function checkResult(observed) {
     assert.equal(concept.use, request.use);
     assert.equal(concept.overall, 'conditional');
     assert(concept.openRules.length > 0, 'Illustrative result should retain open rules');
+    assert(concept.buildingIds.length > 0, 'Checked concept should contain a building');
     assert(concept.massCount > 0 && concept.highest > 0 && concept.highest <= 22.001, 'Invalid low-rise massing');
   }
   if (dom.selected) checkMetrics(dom, response.concepts.find(({ id }) => id === dom.selected));
 }
 
-function checkMetrics(dom, concept) {
-  const format = (number) => new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(number);
-  assert(concept, 'Selected concept is missing from the current worker response');
-  assert.equal(dom.highest, `${format(concept.highest)} m`);
-  assert(concept.gfa && concept.gfa.min > 0 && concept.gfa.max <= 10_000, 'Expected positive checked GFA within low-rise screening');
-  const low = format(concept.gfa.min);
-  const high = format(concept.gfa.max);
-  assert.equal(dom.gfa, `${low === high ? low : `${low}–${high}`} m²`);
+const numberFormat = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+const heightText = ({ highest }) => `${numberFormat.format(highest)} m`;
+function gfaText({ gfa }) {
+  assert(gfa && gfa.min > 0 && gfa.max <= 10_000, 'Expected positive checked GFA within low-rise screening');
+  const low = numberFormat.format(gfa.min);
+  const high = numberFormat.format(gfa.max);
+  return `${low === high ? low : `${low}–${high}`} m²`;
 }
 
-async function mapCheckpoint(page, { minAt = 0, domAt, farKey, buildingIds = [], cold = false, envelope = false }) {
-  return observation(page, ({ minAt, domAt, farKey, buildingIds, cold, envelope }) => {
-    const { sources, dom, frames, renderer } = window.__browserBenchmark;
+function checkMetrics(dom, concept) {
+  assert(concept, 'Selected concept is missing from the current worker response');
+  assert.equal(dom.highest, heightText(concept));
+  assert.equal(dom.gfa, gfaText(concept));
+}
+
+async function mapCheckpoint(page, observed, { view = 'Site', minAt = 0, siteSince = 0, cold = false } = {}) {
+  const { request, response, dom: milestone } = observed;
+  const buildingIds = view === 'Concept'
+    ? response.concepts.find(({ id }) => id === milestone.selected)?.buildingIds : [];
+  assert(view !== 'Concept' || buildingIds?.length, 'Concept checkpoint requires the selected worker building IDs');
+  assert(request.farKey, 'Map checkpoint requires the worker request’s far ROW boundary');
+  return observation(page, ({ view, minAt, siteSince, cold, revision, responseAt, farKey, buildingIds,
+    envelopeFeatureCount, domIndex }) => {
+    const { requests, sources, dom, frames, renderer } = window.__browserBenchmark;
+    const result = dom[domIndex];
     const latest = dom.at(-1);
-    const view = document.querySelector('.map-views [aria-pressed="true"]')?.textContent;
-    if (view !== (envelope ? 'Envelope' : buildingIds.length ? 'Concept' : 'Site')) return false;
-    if (!renderer || !latest?.mapReady || (cold && !latest.contextReady)) return false;
-    const resultFrame = domAt === undefined ? null : dom.find(({ at }) => at === domAt)?.frameAt;
-    if ((domAt !== undefined && !resultFrame) || (cold && !latest.frameAt)) return false;
+    if (requests.at(-1)?.revision !== revision || !result?.frameAt || !renderer || !latest?.mapReady
+        || latest.view !== view || !latest.hasResult || latest.status !== result.status || latest.row !== result.row
+        || latest.use !== result.use || latest.selected !== result.selected
+        || latest.highest !== result.highest || latest.gfa !== result.gfa
+        || latest.options.length !== result.options.length
+        || !result.options.every((id, index) => latest.options[index] === id)) return false;
+    const ready = cold ? dom.find((entry) => entry.mapReady && entry.contextReady) : null;
+    if (cold && (!latest.contextReady || !ready?.frameAt)) return false;
     const site = sources.site;
-    if (!site?.tileAt || site.farKey !== farKey) return false;
+    if (!site?.hasParcel || site.farKey !== farKey || site.postedAt < siteSince) return false;
     const relevant = [site];
     if (cold) relevant.push(sources.roads, sources.buildings);
-    if (envelope) {
-      if (!sources.envelope || sources.envelope.at < minAt) return false;
-      relevant.push(sources.envelope);
+    if (view === 'Envelope') {
+      const envelope = sources.envelope;
+      if (!envelope || envelope.postedAt < Math.max(minAt, responseAt)
+          || envelope.featureCount !== envelopeFeatureCount) return false;
+      relevant.push(envelope);
     }
-    if (buildingIds.length) {
+    if (view === 'Concept') {
       const concept = sources.concept;
-      if (!concept || concept.at < minAt || !buildingIds.every((id) => concept.buildingIds.includes(id))) return false;
+      if (!concept || concept.postedAt < Math.max(minAt, responseAt) || concept.buildingIds.length !== buildingIds.length
+          || !buildingIds.every((id) => concept.buildingIds.includes(id))) return false;
       relevant.push(concept);
     }
-    if (relevant.some((source) => !source?.tileAt || !source.featureCount)) return false;
-    const after = Math.max(minAt, ...relevant.map(({ tileAt }) => tileAt));
-    const frame = frames.find(({ drawAt }) => drawAt >= after);
-    return frame && { drawAt: frame.drawAt, at: Math.max(frame.at, resultFrame ?? 0, cold ? latest.frameAt : 0),
-      renderer, sources: relevant.map(({ source, featureCount, tileAt }) => ({ source, featureCount, tileAt })) };
-  }, { minAt, domAt, farKey, buildingIds, cold, envelope });
+    if (relevant.some((source) => !Number.isFinite(source?.loadedAt) || source.featureCount <= 0)) return false;
+    const after = Math.max(minAt, ...relevant.map(({ loadedAt }) => loadedAt));
+    const requiredLoadOrder = Math.max(...relevant.map(({ loadOrder }) => loadOrder));
+    const frame = frames.find((entry) => entry.view === view && entry.drawAt >= after && entry.loadOrder >= requiredLoadOrder);
+    return frame && { drawAt: frame.drawAt, at: Math.max(frame.at, result.frameAt, ready?.frameAt ?? 0),
+      renderer, sources: relevant };
+  }, { view, minAt, siteSince, cold, revision: request.revision, responseAt: response.at, farKey: request.farKey,
+    buildingIds, envelopeFeatureCount: response.envelopeFeatureCount, domIndex: milestone.index }).catch((error) => {
+    throw new Error(`${view} source-load/draw checkpoint for revision ${request.revision} failed. ${error.message}`, { cause: error });
+  });
 }
 
 function timings(observed, start, visual) {
@@ -353,31 +392,47 @@ async function verifyContext(page, manifest) {
 }
 
 async function alternatives(page, observed, requireTwo = false) {
-  const { request, response } = observed;
+  const { response } = observed;
   if (requireTwo) assert.deepEqual(response.concepts.map(({ kind }) => kind), ['broad-lower-block', 'stepped-block']);
+  const comparison = result(page).getByRole('table', { name: 'Compare checked concepts', exact: true });
+  const compare = response.concepts.length > 1;
+  await expect(comparison).toHaveCount(compare ? 1 : 0);
   if (!response.concepts.length) return [];
+  const labels = { 'broad-lower-block': 'Broad lower block', 'stepped-block': 'Stepped block', tower: 'Tower' };
+  const choices = response.concepts.map((concept, index) => {
+    const name = `${labels[concept.kind]} · ${index + 1}`;
+    const button = compare ? comparison.getByRole('button', { name: `View 3D for ${name}`, exact: true })
+      : result(page).getByRole('button', { name: 'View concept', exact: true });
+    return { concept, name, button };
+  });
+  if (compare) {
+    const cells = (name) => comparison.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) })
+      .getByRole('cell');
+    await expect(cells('Top height')).toHaveText(response.concepts.map(heightText));
+    await expect(cells('Counted floor area')).toHaveText(response.concepts.map(gfaText));
+    await expect(cells('Assessment')).toHaveText(response.concepts.map(() => 'Conditional'));
+  }
   // Switch away from the current choice first, then finish on the original choice.
   const current = await option(page).inputValue();
-  const choices = [
-    ...response.concepts.filter(({ id }) => id !== current),
-    ...response.concepts.filter(({ id }) => id === current),
-  ];
+  const order = [...choices.filter(({ concept }) => concept.id !== current), ...choices.filter(({ concept }) => concept.id === current)];
   const selected = [];
-  for (const concept of choices) {
+  for (const { concept, name, button } of order) {
     const start = await page.evaluate(() => performance.now());
-    const alreadySelected = await option(page).inputValue() === concept.id;
-    const alreadyInConceptView = await mapView(page, 'Concept').getAttribute('aria-pressed') === 'true';
-    if (!alreadySelected) await option(page).selectOption(concept.id);
-    else if (!alreadyInConceptView) await mapView(page, 'Concept').click();
+    await button.click();
+    await expect(option(page)).toHaveValue(concept.id);
+    await expect(option(page).locator('option:checked')).toHaveText(name);
+    if (compare) {
+      await expect(comparison.getByRole('button', { pressed: true })).toHaveCount(1);
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+    }
     await expect(mapView(page, 'Concept')).toHaveAttribute('aria-pressed', 'true');
-    await expect(map(page).getByRole('button', { name: 'Switch to plan camera' })).toBeEnabled();
+    await expect(map(page).getByRole('button', { name: 'Switch to plan camera', exact: true })).toBeEnabled();
     const dom = await observation(page, (id) => {
       const latest = window.__browserBenchmark.dom.at(-1);
       return latest?.selected === id && latest;
     }, concept.id);
     checkMetrics(dom, concept);
-    const frame = await mapCheckpoint(page, { minAt: alreadySelected && alreadyInConceptView ? 0 : start,
-      farKey: request.farKey, buildingIds: concept.buildingIds });
+    const frame = await mapCheckpoint(page, { ...observed, dom }, { view: 'Concept', minAt: start });
     selected.push({ kind: concept.kind, highest: concept.highest, mapSources: frame.sources });
   }
   return selected;
@@ -390,9 +445,10 @@ async function capture(page, directory, viewport) {
     document.activeElement?.blur();
   });
   await observation(page, () => {
-    const frame = window.__browserBenchmark.frames.at(-1);
-    return !!frame && performance.now() - frame.drawAt >= 150;
+    const { lastDrawAt } = window.__browserBenchmark;
+    return Number.isFinite(lastDrawAt) && performance.now() - lastDrawAt >= 150;
   });
+  await expect(page.getByLabel('Interactive 3D site map', { exact: true })).toBeInViewport({ ratio: 0.9 });
   const name = `app-${viewport.width}x${viewport.height}.png`;
   const png = await page.screenshot({ fullPage: false, scale: 'css', timeout: actionTimeout });
   assert.equal(png.readUInt32BE(16), viewport.width, 'Unexpected PNG width');
@@ -404,11 +460,13 @@ async function capture(page, directory, viewport) {
 async function verifyConditional(page) {
   await expect(result(page).getByText('Concept-stage conditional', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Checks' }).click();
-  const checks = page.getByRole('tabpanel', { name: 'Checks' });
-  const zone = checks.locator('summary').filter({ hasText: 'Parcel lies wholly inside C-5-6' });
+  const checks = panel(page, 'Checks');
+  const zone = checks.locator('.rule-row > summary').filter({
+    has: page.getByText('Parcel lies wholly inside C-5-6', { exact: true }),
+  });
   await expect(zone.getByText('Unknown', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Evidence' }).click();
-  await expect(page.getByText('Parcel containment within C-5-6 has not been established.', { exact: true })).toBeVisible();
+  await expect(panel(page, 'Evidence').getByText('Parcel containment within C-5-6 has not been established.', { exact: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Scenario' }).click();
 }
 
@@ -420,7 +478,7 @@ async function load(page, origin) {
   assert.equal(observed.request.revision, 0);
   assert(!observed.request.concave && observed.request.vertices === 4 && observed.response.bands > 0);
   assert.equal(observed.response.concepts.length, 2);
-  const visual = await mapCheckpoint(page, { domAt: observed.dom.at, farKey: observed.request.farKey, cold: true });
+  const visual = await mapCheckpoint(page, observed, { cold: true });
   const navigationEntry = await page.evaluate(() => {
     const { startTime, responseStart, domContentLoadedEventEnd } = performance.getEntriesByType('navigation')[0];
     return { startTime, responseStart, domContentLoadedEventEnd };
@@ -461,7 +519,8 @@ async function withPage(browser, origin, viewport, label, report, run) {
           const probe = window.__browserBenchmark;
           return probe ? { longTasks: probe.longTasks, contextLosses: probe.contextLosses, renderer: probe.renderer,
             lastStatus: probe.dom.at(-1)?.status, lastRequest: probe.requests.at(-1), lastResponse: probe.responses.at(-1),
-            lastDom: probe.dom.at(-1), sources: probe.sources, lastFrame: probe.frames.at(-1) } : {};
+            lastDom: probe.dom.at(-1), sources: probe.sources, lastDrawAt: probe.lastDrawAt,
+            lastFrame: probe.frames.at(-1) } : {};
         }));
         const { longTasks } = diagnostics;
         if (longTasks) {
@@ -480,7 +539,7 @@ async function withPage(browser, origin, viewport, label, report, run) {
 }
 
 async function drawConcave(page, desktopInitial) {
-  await page.getByRole('button', { name: 'Draw parcel' }).click();
+  await map(page).getByRole('button', { name: 'Draw parcel', exact: true }).click();
   await expect(status(page)).toHaveText('Editing parcel');
   await expect(result(page)).toHaveCount(0);
   await expect(map(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
@@ -491,7 +550,7 @@ async function drawConcave(page, desktopInitial) {
   const vertices = [[-112, 70], [112, 70], [112, -70], [35, -70], [35, 8], [-35, 8], [-35, -70], [-112, -70]];
   for (const [x, y] of vertices) await page.mouse.click(cx + x, cy + y);
   await page.keyboard.press('Enter');
-  await expect(page.getByText('User-drawn parcel & assumed ROW', { exact: true })).toBeVisible();
+  await expect(panel(page, 'Scenario').getByText('User-drawn parcel & assumed ROW', { exact: true })).toBeVisible();
   await expect(status(page)).toHaveText('Scenario incomplete');
   await expect(result(page)).toHaveCount(0);
   const area = await drawnArea(page).textContent();
@@ -514,7 +573,7 @@ async function drawConcave(page, desktopInitial) {
   const beforeEnvelope = await page.evaluate(() => performance.now());
   await mapView(page, 'Envelope').click();
   await expect(page.getByRole('combobox', { name: 'Envelope height band' })).toBeVisible();
-  await mapCheckpoint(page, { minAt: beforeEnvelope, farKey: observed.request.farKey, envelope: true });
+  await mapCheckpoint(page, observed, { view: 'Envelope', minAt: beforeEnvelope });
   if (!observed.response.concepts.length) await mapView(page, 'Site').click();
   return { area, observed, vertices };
 }
@@ -544,10 +603,9 @@ async function checkStale(page, after, initial) {
   return history;
 }
 
-async function liveEdits(page, initial, samples) {
+async function liveEdits(page, initial, samples, widths) {
   // Ten distinct widths, each paired with a use switch and a return to the original use.
   // The width bands exercise the road rules on both sides of their discontinuities.
-  const widths = [6, 8, 10, 12, 16, 18, 20, 24, 30, 34];
   const measureConcept = initial.response.concepts.length > 0;
   let previous = initial;
   const sequenceStart = await page.evaluate(() => performance.now());
@@ -559,8 +617,9 @@ async function liveEdits(page, initial, samples) {
         await width(page).fill(edit.row);
       } else {
         const label = edit.use === 'office' ? 'Office' : 'Condo';
-        await page.getByText(label, { exact: true }).click();
-        await expect(page.getByRole('radio', { name: label })).toBeChecked();
+        const use = panel(page, 'Scenario').getByRole('group', { name: 'Development use', exact: true });
+        await use.getByText(label, { exact: true }).click();
+        await expect(use.getByRole('radio', { name: label, exact: true })).toBeChecked();
       }
       const observed = await waitForResult(page, { after, ...edit });
       checkResult(observed);
@@ -570,17 +629,15 @@ async function liveEdits(page, initial, samples) {
         window.__browserBenchmark.edits.find((entry) => entry.at >= after && entry.row === row && entry.use === use)?.at,
       { after, ...edit });
       assert(Number.isFinite(start) && start <= observed.request.at, 'Edit event was not observed before the worker post');
-      const selected = measureConcept && observed.response.concepts.find(({ id }) => id === observed.dom.selected);
-      const visual = await mapCheckpoint(page, {
-        minAt: start, domAt: observed.dom.at, farKey: observed.request.farKey, buildingIds: selected?.buildingIds,
-      });
+      const selected = measureConcept && observed.dom.selected;
+      const visual = await mapCheckpoint(page, observed, { view: selected ? 'Concept' : 'Site', minAt: start, siteSince: start });
       samples.push({ ...timings(observed, start, visual), mapView: selected ? 'concept' : 'site' });
       previous = observed;
     }
   }
   const sequential = await checkStale(page, sequenceStart, initial.request);
-  assert.equal(sequential.edits.length, 30, 'Expected 30 observed input changes');
-  assert.equal(sequential.requests.length, 30, 'Expected one worker request per serial edit');
+  assert.equal(sequential.edits.length, widths.length * 3, 'Expected three observed input changes per width');
+  assert.equal(sequential.requests.length, sequential.edits.length, 'Expected one worker request per serial edit');
   return previous;
 }
 
@@ -630,12 +687,15 @@ function outcome(metrics, key, targetMs, expectedSamples) {
 }
 
 async function runBenchmark(browser, origin, directory, report, manifest) {
-  for (let index = 0; index < 5; index++) {
+  const smoke = report.mode === 'smoke';
+  const coldRuns = smoke ? 1 : fullColdSamples;
+  const widths = smoke ? fullWidths.slice(0, 1) : fullWidths;
+  for (let index = 0; index < coldRuns; index++) {
     await withPage(browser, origin, desktop, `cold-desktop-${index + 1}`, report, async (page) => {
       const { observed: baseline, sample, renderer } = await load(page, origin);
       report.samples.cold.push(sample);
       report.webgl = renderer;
-      if (index !== 4) return;
+      if (index !== coldRuns - 1) return;
       await expect(drawnArea(page)).toHaveText('4,864 m²');
       await verifyContext(page, manifest);
       report.layout.push(await checkLayout(page, desktop));
@@ -643,8 +703,7 @@ async function runBenchmark(browser, origin, directory, report, manifest) {
       await verifyConditional(page);
       report.screenshots.push(await capture(page, directory, desktop));
 
-      // Sample the production default after the fifth cold load.
-      await liveEdits(page, baseline, report.samples.default);
+      await liveEdits(page, baseline, report.samples.default, widths);
 
       const beforeReset = await page.evaluate(() => performance.now());
       await page.getByRole('button', { name: 'Reset example' }).click();
@@ -653,7 +712,7 @@ async function runBenchmark(browser, origin, directory, report, manifest) {
       const concave = await drawConcave(page, reset);
       report.qa.concave = { area: concave.area, canvasOffsets: concave.vertices,
         alternatives: await alternatives(page, concave.observed) };
-      const lastConcave = await liveEdits(page, concave.observed, report.samples.concave);
+      const lastConcave = await liveEdits(page, concave.observed, report.samples.concave, widths);
       report.qa.burstAndInvalid = await checkBurstAndInvalid(page, lastConcave);
     });
   }
@@ -682,7 +741,9 @@ async function outputDirectory(value) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { 'output-dir': { type: 'string' }, help: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: {
+    'output-dir': { type: 'string' }, smoke: { type: 'boolean' }, help: { type: 'boolean' },
+  } });
   if (values.help) {
     process.stdout.write(usage + '\n');
     return;
@@ -697,7 +758,8 @@ async function main() {
   const directory = await outputDirectory(values['output-dir']);
   const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const report = {
-    startedAt: new Date().toISOString(), outputDir: directory,
+    startedAt: new Date().toISOString(), outputDir: directory, mode: values.smoke ? 'smoke' : 'full',
+    visualCheckpointBasis: 'Source-load/draw proxy using GeoJSON acknowledgements, WebGL and animation frames',
     environment: { platform: platform(), release: release(), arch: arch(), cpu: cpus()[0]?.model,
       logicalCpus: cpus().length, node: process.version, executableOverride: Boolean(executablePath),
       headless: true, requestedRenderer: 'ANGLE SwiftShader (software WebGL)' },
@@ -711,7 +773,6 @@ async function main() {
   const interrupted = new Promise((_, reject) => { stop = reject; });
   const onInterrupt = () => stop(new Error('Interrupted'));
   process.once('SIGINT', onInterrupt);
-  // Keep the benchmark below the 30-minute handoff bound, including normal shutdown.
   const deadline = setTimeout(() => stop(new Error('Browser benchmark exceeded its 20-minute deadline')), 20 * 60_000);
   const running = (async () => {
     server = await preview({ root, configFile: false, envFile: false, logLevel: 'silent',
@@ -754,18 +815,23 @@ async function main() {
       process.exitCode = 1;
     }
     report.finishedAt = new Date().toISOString();
-    report.percentilesMs = Object.fromEntries(Object.entries(report.samples).map(([name, samples]) => [name, summarize(samples)]));
-    report.targets = {
-      coldVisualReady: outcome(report.percentilesMs.cold, 'toVisualCheckpoint', targets.coldVisualReady, 5),
-      compute: Object.fromEntries(Object.entries(report.percentilesMs).map(([name, metrics]) => [name, {
-        envelope: outcome(metrics, 'envelope', targets.envelope, name === 'cold' ? 5 : 30),
-        generate: outcome(metrics, 'generate', targets.generate, name === 'cold' ? 5 : 30),
-      }])),
-    };
+    if (!values.smoke) {
+      report.percentilesMs = Object.fromEntries(Object.entries(report.samples).map(([name, samples]) => [name, summarize(samples)]));
+      report.targets = {
+        coldVisualReady: outcome(report.percentilesMs.cold, 'toVisualCheckpoint', targets.coldVisualReady, fullColdSamples),
+        compute: Object.fromEntries(Object.entries(report.percentilesMs).map(([name, metrics]) => {
+          const expected = name === 'cold' ? fullColdSamples : fullWidths.length * 3;
+          return [name, {
+            envelope: outcome(metrics, 'envelope', targets.envelope, expected),
+            generate: outcome(metrics, 'generate', targets.generate, expected),
+          }];
+        })),
+      };
+    }
     const path = join(directory, 'report.json');
     await writeFile(path, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    process.stdout.write(JSON.stringify({ status: report.status, report: path, screenshots: report.screenshots,
-      percentilesMs: report.percentilesMs, targets: report.targets,
+    process.stdout.write(JSON.stringify({ mode: report.mode, status: report.status, report: path, screenshots: report.screenshots,
+      visualCheckpointBasis: report.visualCheckpointBasis, percentilesMs: report.percentilesMs, targets: report.targets,
       ...(report.failure ? { failure: report.failure.split('\n')[0] } : {}) }, null, 2) + '\n');
   }
 }
