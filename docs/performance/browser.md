@@ -1,6 +1,6 @@
 # Browser performance and production QA
 
-Run from the browser-performance worktree root with the existing locked dependencies installed. Build locally, then run the optional benchmark in a supervisor terminal that permits Chrome and loopback listening. The runner uses the built `dist` app, its feasibility worker and the staged Overture GeoJSON. It does not modify the build or run as part of `npm run check`. [Benchmark runner](../../scripts/benchmarks/browser.mjs)
+Run from the repository root with the locked dependencies installed and permission to launch Chrome and listen on loopback. This optional benchmark uses the existing `dist` build, its feasibility worker and the bundled Overture GeoJSON. [Benchmark runner](../../scripts/benchmarks/browser.mjs)
 
 ```sh
 npm run build
@@ -35,10 +35,14 @@ The run checks the parsed building and transport counts against the shipped mani
 
 The 30 serial edits per parcel are followed by a separate concave burst of three ROW edits. The report records how many revisions the real worker was sent, since rapid edits may settle separately on a fast run. The observer compares each committed result during these edits against the controls and delivered revision. This can detect stale committed DOM results. It does not expose transient stale pixels or prove a forced worker race. The run records console warnings and errors, page exceptions, browser request failures, HTTP errors and WebGL context losses. Errors from the browser's optional local favicon lookup are recorded without affecting QA.
 
-## Verification at baseline `1be9183`
+## Runner preflight and browser suite
 
 - `node --check scripts/benchmarks/browser.mjs` passed.
 - `node scripts/benchmarks/browser.mjs --help` printed the invocation and exited successfully.
 - The runner exited with status 1 and named the missing `dist/index.html` when invoked without a local build. The preflight stopped before preview or Chrome startup.
-- `npm run test:e2e -- --list` discovered the seven existing specs. This handoff adds no Playwright spec files, since the optional runner includes its own assertions.
-- The assignment reported 221 automated tests and seven real Chrome tests passing on the Mac at this baseline. The benchmark was not executed in the agent sandbox because it cannot start Chrome or listen on loopback. Browser measurements, runtime probe checks and screenshots are pending the supervisor run.
+- `npm run test:e2e -- --list` discovered seven Playwright tests.
+- At the earlier application baseline `1be9183`, the reported verification was 221 automated tests and seven Chrome tests on a Mac. At the verified baseline `3fa19d8`, independent verification passed 224 automated tests and seven tests in real Chrome. [Playwright suite](../../tests/e2e/workspace.pw.ts)
+
+## Production browser benchmark results
+
+**Pending.** The preflight environment could neither launch Chrome nor listen on loopback. Record the benchmarked commit, browser and machine, completed sample counts, p50 and p95 timings with target verdicts, runtime probe outcomes and screenshot review here after a production-build run.

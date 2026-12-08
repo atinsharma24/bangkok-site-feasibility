@@ -85,7 +85,7 @@ function ringsMeet(a: readonly RingEdge[], b: readonly RingEdge[]): boolean {
   return false;
 }
 
-function hasStrictTopology(outer: Path64, holes: readonly Path64[]): boolean {
+export function hasStrictTopology(outer: Path64, holes: readonly Path64[]): boolean {
   // Use closed integer bounds to reject disjoint edge pairs before the exact
   // segment test. Equal bounds still need checking for touching or overlap.
   const boundary = sortedEdges(outer);

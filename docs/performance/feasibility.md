@@ -16,7 +16,7 @@ Vite transforms the production TypeScript for Node in middleware mode without op
 
 The default run discards 10 warmups and measures 50 interactions **per scenario**. The minimum sample count is 30. The runner rotates scenario order and increments the revision in each round while holding the fixture geometry and evidence fixed. Percentiles use the nearest rank, `ceil(q × n)`, on sorted measurements. JSON includes the runtime and machine metadata, scenario inputs, resulting hashes, band counts and checked options. Use the same machine and runtime for comparisons.
 
-Module loading and fixture construction happen before timing. Chrome startup, worker startup and message transfer, edit event handling, React updates, MapLibre rendering and map data loading are outside these measurements. Browser rendering and load performance remain unmeasured.
+Module loading and fixture construction happen before timing. Chrome startup, worker startup and message transfer, edit event handling, React updates, MapLibre rendering and map data loading are outside these measurements. Production browser load and rendering results are tracked separately. [Browser benchmark](browser.md)
 
 ## Fixtures
 
@@ -42,7 +42,7 @@ Times are **p50 / p95** in milliseconds.
 
 The default and 12-vertex fixtures met both targets. The stress fixture met the generation target and missed the envelope target at 188.739 ms p95. The gate therefore exited with status 1. These results describe this machine, runtime and fixture set.
 
-## Clipped-ring validation at `1be9183`
+## Clipped-ring validation compared with `1be9183`
 
 A Node CPU profile of the baseline benchmark put 7,019 of 7,446 envelope samples (94.3%) in validation of the clipping output. Boundary-clearance capsules are constructed before the band loop. Within the loop, a road slab that already contains the allowed region can skip clipping. The expensive work was testing segment pairs in the rings produced by the remaining difference and intersection operations, including the checks between shells and holes.
 
@@ -50,7 +50,7 @@ The validator sorts edges by their minimum grid x coordinate and reuses each rin
 
 ### Gate results
 
-Ran `node scripts/benchmarks/feasibility.mjs --gate` with 10 warmups and 50 samples per scenario. The baseline began at `2026-12-07T21:41:00.528Z`. The final working-tree run began at `2026-12-07T21:48:27.597Z` and took 12.52 seconds wall time. Both ran on Apple M4, 10 logical CPUs, 16 GiB RAM, Darwin 27.2.0 arm64, Node v26.13.0, V8 14.6.202.34-node.40 and Vite 8.4.1.
+Ran `node scripts/benchmarks/feasibility.mjs --gate` with 10 warmups and 50 samples per scenario. The baseline began at `2026-12-07T21:41:00.528Z`. The optimized run began at `2026-12-07T21:48:27.597Z` and took 12.52 seconds wall time. Both ran on Apple M4, 10 logical CPUs, 16 GiB RAM, Darwin 27.2.0 arm64, Node v26.13.0, V8 14.6.202.34-node.40 and Vite 8.4.1.
 
 Times are **p50 / p95** in milliseconds.
 
@@ -69,6 +69,8 @@ The baseline exited with status 1 because the stress envelope exceeded 100 ms p9
 
 An in-memory Vite comparison loaded the geometry modules from `git show 1be9183:<path>` and ran the production worker against the fixtures constructed by the benchmark. The complete results after removing timing fields were deeply equal at three revisions per fixture. This compared every slice and exclusion vertex, ring and polygon order, evidence status, generated concept and independent check report.
 
-The same comparison matched 120 seeded parcels with rotated concavities, holes, varied road extents, datum and width intervals, and missing evidence across 897 bands and 815 exclusions. It also matched all 1,000 seeded integer difference and intersection results, including 98 flagged degeneracies. Permanent regressions cover point tangencies, 1 mm gaps, geometry under input ordering changes, the area and rule attribution of a known height cut, and two independently checked proposals on the same split parcel. [Topology tests](../../tests/geometry/topology.test.ts) [Integration tests](../../tests/integration/cross-check.test.ts)
+The prior one-off comparison also reported matches on 120 seeded parcels with rotated concavities, holes, varied road extents, datum and width intervals, and missing evidence across 897 bands and 815 exclusions. It reported matches on 1,000 seeded integer difference and intersection results, including 98 flagged degeneracies. The original case stream is unavailable for exact replay.
 
-`npm run check` passed typechecking, all 224 automated tests and the production build. `git diff --check` passed. Browser testing is tracked separately.
+Run `npm test -- tests/geometry/strict-topology.test.ts` to compare the pruned validator with the existing brute-force predicates on 768 distinct integer polygons (seed 72028, 384 valid and 384 invalid). Hand-built cases cover point contacts, 1 mm gaps, collinear overlap, crossing and nested rings, and island preservation in clipping. The integration regressions check geometry under input-order changes, the area and rule attribution of a known height cut, and two independently checked proposals on the same split parcel. [Seeded and hand-built tests](../../tests/geometry/strict-topology.test.ts) · [Integration tests](../../tests/integration/cross-check.test.ts)
+
+At the verified baseline `3fa19d8`, `npm run check` passed typechecking, all 224 automated tests and the production build. `git diff --check` passed during the optimization check. [Browser benchmark and QA](browser.md)

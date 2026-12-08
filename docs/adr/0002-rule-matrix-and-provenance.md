@@ -1,9 +1,9 @@
 # ADR 0002 — Rule matrix, conditional gates and source provenance
 
-Date: 2026-12-07 · Matrix version: `rules-2026-12-07.1` · Status: proposed; **interpretations not ratified by the candidate**
+Decision date 2026-12-07. This ADR describes matrix version `rules-2026-12-07.1`. The verified baseline `3fa19d8` uses `rules-2026-12-07.2`, which incorporates the MR55 decision. Regulatory interpretations remain unratified. [ADR 0003](0003-mr55-road-and-open-space.md)
 
 ## Provenance
-Every source in `src/rules/sources.ts` and every pin-point in `src/rules/matrix.ts` (page, clause, publication and effective dates) is taken **as reported** by the private 2026-12-07 research report. No document was opened from this worktree (`openedByTeam: false`), and no rule is ratified (`ratifiedByCandidate: false`). Consolidations hosted by ASA are graded `professional-secondary`. Where they exist, the Gazette scans are listed separately.
+The initial source registry and matrix took pages, clauses, and publication and effective dates **as reported** in the 2026-12-07 research report, without independent inspection of the cited documents. Consolidations hosted by ASA are graded `professional-secondary`. The registry lists Gazette scans separately where available. ADR 0003 records the later inspection of selected MR55 pages. [Source registry](../../src/rules/sources.ts) · [Rule matrix](../../src/rules/matrix.ts) · [ADR 0003](0003-mr55-road-and-open-space.md)
 
 Baseline as reported: Bangkok Comprehensive Plan 2556, published 2013-05-16 and continued by TPA 2015 §14 and TPA 2019 §111 (effective 2019-11-25). The 2026 amendment (effective 2026-03-14) changes only the factory item, which condo and office do not use. The BMA Building Control Ordinance 2544 took effect 2001-08-04. Local and national rules are applied **together**, as the BMA permit form does. MR55 is not treated as warning-only.
 
@@ -30,7 +30,7 @@ Baseline as reported: Bangkok Comprehensive Plan 2556, published 2013-05-16 and 
 - The §49 wide-road relief is not claimed.
 
 ## Site evidence vs illustrative inputs
-`rules/siteEvidence.ts` records reported values only. For 313 Silom: C-5-6, 5,212 m² aggregate over two parcels, ~64 m frontage, 34 m ROW / 24 m carriageway, and a location point, all `secondary` from the 2026-05-14 appraisal. Sala Daeng is recorded at 9.00 m ROW and Convent at 15.20 m ROW (BMA study, `secondary`). The parcel boundary, legal ROW lines, road datum, route continuity, CAAT and EIA are explicitly `unknown`. The repository contains **no parcel coordinates**. Test fixtures are synthetic, use `scenario: 'illustrative'`, and sit near (0, 0) or in abstract metres.
+`rules/siteEvidence.ts` records reported values only. The 2026-05-14 appraisal is cited as `secondary` for the 313 Silom location point, C-5-6, 5,212 m² aggregate over two parcels, approximately 64 m frontage, 34 m ROW, and 24 m carriageway. The reported widths of 9.00 m ROW for Sala Daeng and 15.20 m ROW for Convent are also `secondary`, attributed to the BMA study. The parcel boundary, legal ROW lines, road datum, route continuity, CAAT and EIA are explicitly `unknown`. The app uses a synthetic parcel outline pending an authenticated boundary. Test fixtures are synthetic and use illustrative scenarios. [Site evidence registry](../../src/rules/siteEvidence.ts)
 
 ## Known gaps
-Superseded in part by ADR 0003: MR55 §33, §41 and §44 are now encoded from an inspected professional-secondary consolidation and evaluated by the checker. They remain unratified. Remaining gaps: MR33 §6 percentage. BMA §53 geometric details and the §48 branch choice. The exact §50 qualifying class. CAAT datum conversion. Station geometry. Parking/basement exemptions. Tolerance for deed vs trace. All page numbers need candidate verification.
+ADR 0003 encodes MR55 §33, §41 and §44 from an inspected professional-secondary consolidation and documents their evaluation by the checker. The interpretations remain unratified. Open items include the MR33 §6 percentage, BMA §53 geometric details and the §48 branch choice, the exact §50 qualifying class, CAAT datum conversion, station geometry, parking and basement exemptions, and tolerance for deed vs trace. The cited pages and operative text require verification. [ADR 0003](0003-mr55-road-and-open-space.md)

@@ -1,6 +1,6 @@
 # ADR 0004 — Restrict concept generation to low-rise screening
 
-Status: documents the implementation at `532266f`
+Implemented at the verified baseline `3fa19d8`. Regulatory interpretations remain unratified.
 
 ## Search limits
 

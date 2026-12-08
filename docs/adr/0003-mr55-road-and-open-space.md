@@ -1,11 +1,10 @@
 # ADR 0003 — MR55 §33, §41, §44 evaluated by the independent checker
 
-Date: 2026-12-07 · Matrix version: `rules-2026-12-07.2` · Status: proposed; **not ratified by the candidate; legal verification incomplete**
+Decision date 2026-12-07. Matrix version `rules-2026-12-07.2` is in use at the verified baseline `3fa19d8`. Regulatory interpretations remain unratified and legal verification is incomplete.
 
-## Evidence actually used
-- Source: ASA professional-secondary consolidation `mr43-55-upd68.pdf` (`SOURCES.mr55`, kind `professional-secondary`).
-- The integration owner visually inspected printed pp. 7, 9 and 10 (PDF indices 6, 8, 9) on 2026-12-07. No other page was read. The primary Gazette text was **not** independently verified, and no broader legal research was done.
-- Matrix entries use the new content status `inspected-secondary`, and `ratifiedByCandidate` stays `false`. `openedByTeam` stays `false`: that field records candidate ratification, not this inspection.
+## Source evidence
+
+The 2026-12-07 visual inspection covered printed pp. 7, 9 and 10 (PDF indices 6, 8 and 9) of the ASA consolidation `mr43-55-upd68.pdf`. The source registry grades it `professional-secondary` and the matrix marks these entries `inspected-secondary`. The primary Gazette text and the remaining pages were outside the inspection. [ASA consolidation](https://download.asa.or.th/03media/04law/cba/mr/mr43-55-upd68.pdf) · [Source registry](../../src/rules/sources.ts)
 
 ## Rules as encoded (`PARAMS.mr55`, kept separate from `PARAMS.bma`)
 - **§33**: exterior open space must be at least 30/100 of the building's **largest floor** (residential or collective residential, so condo) or 10/100 of it (non-residential, so office). The denominator is not site area (BMA §52) and not total floor area (C-5 OSR).
@@ -33,8 +32,6 @@ MR55 results come from the independent checker (`src/checker/road.ts`, `src/chec
 ## Coverage statement
 `summarize()` now always adds: "Not all applicable regulations are covered; legal verification is incomplete." The overall status remains at best `conditional`.
 
-## Producer and UI implications at the time of this decision
+## Envelope and UI
 
-The notes below record the implementation when this decision was written. The production worker and envelope later incorporated MR55 road screening. See the [current screening ADR](0004-low-rise-screening-and-checker.md).
-- `src/geometry/envelope.ts` still marks `mr55.*` as unsupported. It shapes only for BMA §49 (datum = road datum) and §50 (`'triggered'`). If the road datum is **above** constructed ground, MR55 §44 (datum 0) is stricter than the envelope, so generated concepts can fail it in the checker. The producer should use `min(roadDatum, 0)`.
-- The UI should show the open and unknown rule list and the coverage statement. The UI was not changed in this task.
+The initial producer shaped the envelope for BMA §49 and §50. The checker could then reject generated concepts under MR55 §44 when the road datum sat above construction ground. The verified baseline incorporates MR55 road screening into the envelope and exposes open results and coverage limits in the UI. [Current screening](0004-low-rise-screening-and-checker.md) · [Evidence UI](../../src/ui/Evidence.tsx)

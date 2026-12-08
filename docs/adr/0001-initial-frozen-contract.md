@@ -1,9 +1,9 @@
 # ADR 0001 — Initial frozen contract (v0.1.0-initial-frozen)
 
-Date: 2026-12-07 · Status: proposed for freeze; awaiting integration review · Owner: contracts/rules
+Decision date 2026-12-07. Contract version `0.1.0-initial-frozen` is in use at the verified baseline `3fa19d8`.
 
 ## Decision
-`src/contracts/**` is the only shared surface between UI, geometry/generator, the independent checker, and the worker. After the freeze, only the integration owner may change it. Any change bumps `CONTRACT_VERSION`.
+`src/contracts/**` defines the shared types between the UI, geometry and generation, the independent checker, and the worker. Any contract change bumps `CONTRACT_VERSION`.
 
 ## Boundaries
 - **Geographic vs metric.** `LngLat` is a `[lng, lat]` tuple used only for input and provenance. `XY` is an `{x, y}` object in metres on one fixed `LocalProjection` (WGS84 tmerc). The two shapes differ on purpose, so the compiler rejects mixing them. Areas and distances are computed only in `XY`.
@@ -19,4 +19,4 @@ Date: 2026-12-07 · Status: proposed for freeze; awaiting integration review · 
 One C-5-6 parcel: a simple, possibly concave polygon with optional exclusion holes. One straight public frontage. Single-use condo or office. Hypothetical redevelopment with existing buildings removed. Corner sites, curved roads, mixed use and retained buildings are out of scope and surface as `unknown`.
 
 ## Consequences
-Producers and the checker can build against typed mocks now. Changing a denominator, a datum or the ring convention later is a contract change.
+The producer and checker use the same types and derive geometry independently. Changing a denominator, a datum or the ring convention is a contract change.

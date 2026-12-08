@@ -23,9 +23,9 @@ npm run test:e2e               # browser suite starts its own local Vite server 
 node scripts/benchmarks/feasibility.mjs
 ```
 
-The browser suite also accepts an installed Chromium or Chrome executable through `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Build output is in `dist/`. [Compute benchmark and opt-in gate](docs/performance/feasibility.md)
+The browser suite also accepts an installed Chromium or Chrome executable through `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Build output is in `dist/`. [Compute benchmark and opt-in gate](docs/performance/feasibility.md) · [Production browser benchmark](docs/performance/browser.md)
 
-[Release evidence and static deployment handoff](docs/release/readiness.md)
+[Release readiness and static deployment](docs/release/readiness.md)
 
 ## Architecture and repository
 
@@ -38,6 +38,6 @@ React and MapLibre/Terra Draw collect WGS 84 input → the module Web Worker val
 | `src/geometry/`, `src/designs/` | Projection, parcel normalization, envelope clipping and candidate search |
 | `src/checker/`, `src/worker/` | Independent geometric measurements and worker orchestration |
 | `public/data/`, `scripts/geodata/` | Local Overture exports, manifest, attribution and extraction script |
-| `scripts/benchmarks/`, `docs/performance/` | Production compute benchmark and measured baseline |
+| `scripts/benchmarks/`, `docs/performance/` | Compute and browser benchmarks, methods and results |
 | `tests/` | Checker, data, designs, geometry, integration, rules, UI and worker tests, plus Playwright in `tests/e2e/` |
 | `docs/adr/` | Decisions on the contract, regulatory sources and screening assumptions |
