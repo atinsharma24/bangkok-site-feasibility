@@ -9,9 +9,9 @@ import {
 } from '../rules/evaluate';
 import { PARAMS } from '../rules/matrix';
 import { normalizationWarnings } from './normalize';
-import { MM_PER_M } from './projection';
+import { GEOMETRY_QUANTUM_M, matchesProjectedSegment, MM_PER_M } from './projection';
 import { clipRegion, COMPUTATIONAL_MARGIN_MM, finiteCapsule, polygonToMm, toMetricRegion } from './regions';
-import { finiteHalfPlane, frontagePieces, roadFrame, ROAD_ALIGNMENT_KEYS, type RoadFrame } from './road';
+import { finiteHalfPlane, frontagePieces, hasDocumentedFrontage, roadFrame, ROAD_ALIGNMENT_KEYS, type RoadFrame } from './road';
 import { areaM2, type PolygonMm } from './topology';
 
 export const MIN_STOREY_HEIGHT_M = 3;
@@ -77,13 +77,40 @@ function recordEvidenceGaps(site: NormalizedSite, add: AddUnsupported): void {
 
 type RoadFrames = Record<typeof ROAD_ALIGNMENT_KEYS[number], ReturnType<typeof roadFrame>>;
 
+function documentedNearFrame(site: NormalizedSite, parcel: PolygonMm): RoadFrames['nearBoundary'] {
+  const { publicStatus, nearBoundary: raw } = site.input.frontageRoad;
+  const projected = site.road.nearBoundary;
+  if (raw.state === 'unknown') return { reason: raw.reason };
+  if (projected.state === 'unknown') return { reason: projected.reason };
+  if (raw.grade !== projected.grade || !matchesProjectedSegment(raw.value, projected.value)) {
+    return { reason: 'Declared and projected near ROW boundary evidence disagree.' };
+  }
+  if (raw.grade !== 'primary') return { reason: `The near ROW boundary grade (${raw.grade}) does not authenticate frontage.` };
+  const additional = site.input.additionalRoadFrontage;
+  if (publicStatus.state === 'unknown') return { reason: publicStatus.reason };
+  if (additional.state === 'unknown') return { reason: additional.reason };
+  if (publicStatus.value !== 'public' || additional.value !== 'none') {
+    return { reason: 'Nearest-road geometry requires one evidenced public frontage.' };
+  }
+  if (site.quantumM !== GEOMETRY_QUANTUM_M || site.parcel.outer.some(({ x, y }, i) =>
+    parcel.outer[i]!.x / MM_PER_M !== x || parcel.outer[i]!.y / MM_PER_M !== y)) {
+    return { reason: 'Documented frontage needs a normalized millimetre grid.' };
+  }
+  if (!hasDocumentedFrontage(parcel.outer, projected.value)) {
+    return { reason: 'Documented frontage must have positive-length contact with the parcel outer boundary.' };
+  }
+  return roadFrame(projected, parcel.outer, site.input.scenario, true);
+}
+
 function prepareRoad(site: NormalizedSite, parcel: PolygonMm): RoadFrames {
   const publicStatus = site.input.frontageRoad.publicStatus;
   const buildFrame = (key: typeof ROAD_ALIGNMENT_KEYS[number]) =>
     publicStatus.state === 'known' && publicStatus.value === 'private'
       ? { reason: 'The declared road is private. The model uses a single public frontage.' }
       : roadFrame(site.road[key], parcel.outer, site.input.scenario);
-  const nearBoundary = buildFrame('nearBoundary');
+  const documented = site.input.scenario === 'documented-site';
+  const nearBoundary = documented ? documentedNearFrame(site, parcel) : buildFrame('nearBoundary');
+  if (documented && 'reason' in nearBoundary) return { nearBoundary, farBoundary: nearBoundary, centreline: nearBoundary };
   let farBoundary = buildFrame('farBoundary');
   let centreline = buildFrame('centreline');
 
@@ -178,6 +205,12 @@ export function buildEnvelope(site: NormalizedSite): Envelope {
 
   const parcel = polygonToMm(site.parcel);
   const frames = prepareRoad(site, parcel);
+  if (site.input.scenario === 'documented-site' && 'reason' in frames.nearBoundary) {
+    for (const ruleId of ['bma.road-height', 'mr55.road-height', 'bma.road-setback', 'mr55.road-setback',
+      'bma.roadside-access', 'mr33.frontage-and-route'] as const) {
+      add(ruleId, frames.nearBoundary.reason);
+    }
+  }
   const additional = site.input.additionalRoadFrontage;
   const modelMr55Road = additional.state === 'unknown' || additional.value === 'none';
   if (additional.state === 'unknown' || additional.value === 'present') {

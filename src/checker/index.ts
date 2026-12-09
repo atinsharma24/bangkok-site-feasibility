@@ -143,6 +143,18 @@ function makeReport(site: NormalizedSite, concept: Concept, parcel: SiteGeometry
   const evidence = site.input;
   const road = readRoad(site, parcel.parcel);
   const route = evidence.frontageRoad.connectingRoute;
+  let frontageLengthM = evidenceRange(evidence.frontageLengthM, 'contiguous frontage length');
+  if (evidence.scenario === 'documented-site' && frontageLengthM.state === 'known') {
+    if ('reason' in road.near) frontageLengthM = unknown(road.near.reason, frontageLengthM.citations);
+    else if (frontageLengthM.grade !== 'primary') {
+      frontageLengthM = unknown(`The declared frontage length grade (${frontageLengthM.grade}) does not authenticate the length.`,
+        frontageLengthM.citations);
+    } else if (road.near.contactLengthUpperM !== undefined && frontageLengthM.value.max > road.near.contactLengthUpperM) {
+      // Contact bounds the declaration. It does not supply a legal frontage length or establish route continuity.
+      frontageLengthM = unknown('Declared frontage length exceeds the longest contiguous contact with the finite near ROW boundary.',
+        frontageLengthM.citations);
+    }
+  }
   const measures: RuleMeasures = {
     use: concept.use,
     scenario: evidence.scenario,
@@ -165,7 +177,7 @@ function makeReport(site: NormalizedSite, concept: Concept, parcel: SiteGeometry
         ? unknown('Invalid connecting public ROW width.', route.citations)
         : route,
     },
-    frontageLengthM: evidenceRange(evidence.frontageLengthM, 'contiguous frontage length'),
+    frontageLengthM,
     additionalRoadFrontage: evidence.additionalRoadFrontage,
     officeOperatingAreaM2: evidenceRange(evidence.officeOperatingAreaM2, 'office operating area'),
     overlays: { ...evidence.overlays, caatMaxHeightM: evidenceRange(evidence.overlays.caatMaxHeightM, 'CAAT height', -Infinity) },

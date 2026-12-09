@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { checkConcept } from '../../src/checker';
 import {
-  CONTRACT_VERSION, exact, known, range, unknown, type CheckReport, type Concept, type NormalizedSite, type RuleId,
+  CONTRACT_VERSION, exact, known, range, unknown, type CheckReport, type Concept, type NormalizedSite, type RuleId, type XYSegment,
 } from '../../src/contracts';
+import { box, documentedFixture, geoRing, missing, normalized, segment } from '../geometry/fixtures';
 import {
   concaveCrossingSite, exclusion, expected, illustrative, line, makeConcept, makeSite, nestedBuilding, rectangle,
   singleStorey, swallowedHoleSite,
@@ -564,27 +565,131 @@ describe('MR33 and other access', () => {
   });
 });
 
-it('independently rejects a detached documented ROW even when normalization is bypassed', () => {
-  const base = makeSite();
-  const original = base.input.frontageRoad;
-  const site: NormalizedSite = {
-    ...base,
-    input: {
-      ...base.input, scenario: 'documented-site', parcelProvenance: 'surveyed',
-      frontageRoad: {
-        ...original, publicStatus: known('public', 'primary'),
-        nearBoundary: known(original.nearBoundary.state === 'known' ? original.nearBoundary.value : { a: [0, 0], b: [1, 0] }, 'primary'),
-      },
-    },
-    road: {
-      ...base.road, nearBoundary: known(line(-20), 'primary'),
-      farBoundary: known(line(-32), 'primary'), centreline: known(line(-25), 'primary'),
-    },
-  };
-  const report = checkConcept(site, makeConcept(site));
-  expect(report.overall.status).toBe('fail');
-  expect(report.results).toContainEqual(expect.objectContaining({
-    ruleId: 'bma.roadside-access', status: 'fail',
-    reasons: expect.arrayContaining([expect.stringMatching(/frontage.*contact/i)]),
-  }));
+describe('independent documented frontage checks', () => {
+  function setNear(site: NormalizedSite, { a, b }: XYSegment) {
+    const raw = known(segment(a.x, a.y, b.x, b.y), 'primary');
+    return {
+      ...site,
+      input: { ...site.input, frontageRoad: { ...site.input.frontageRoad, nearBoundary: raw } },
+      road: { ...site.road, nearBoundary: known({ a, b }, 'primary') },
+    };
+  }
+
+  function proposal(site: NormalizedSite, front = 6, height = 23) {
+    const concept = lowBuilding(site, front, height);
+    return {
+      ...concept, ground: { ...concept.ground, planting: [] },
+      producerSummary: { ...concept.producerSummary, plantingM2: 0 },
+    };
+  }
+
+  it('rejects a detached documented ROW instead of granting two height passes', () => {
+    const attached = normalized(documentedFixture());
+    const attachedReport = checkConcept(attached, proposal(attached, 6, 44));
+    // At the building front y=6 and datum -1, far y=-12 permits 35 m.
+    for (const id of ['bma.road-height', 'mr55.road-height'] as const) {
+      expect(result(attachedReport, id)).toMatchObject({ status: 'fail', actual: exact(44), limit: exact(35) });
+    }
+
+    // Matching primary raw and projected evidence. The detached far line at y=-32
+    // would raise both limits to 75 m if accepted as the opposite boundary.
+    const detached = setNear(normalized(documentedFixture({
+      nearBoundary: missing, farBoundary: known(segment(-10, -32, 70, -32), 'primary'),
+      centreline: known(segment(-10, -25, 70, -25), 'primary'),
+    })), line(-20));
+    const report = expectInvalid(detached, proposal(detached, 6, 44), 'bma.roadside-access', /frontage.*contact/i);
+    expect(report.results.map(r => r.ruleId)).toEqual(['bma.roadside-access']);
+  });
+
+  it.each([false, true])('uses inclusive grid contact at y = 10 m (reversed: %s)', reversed => {
+    const base = normalized(documentedFixture({ nearBoundary: missing }, { parcel: { outer: box(0, 10, 60, 60), holes: [] } }));
+    const site = (y: number) => setNear(base, line(y, reversed ? 70 : -10, reversed ? -10 : 70));
+    const valid = site(9.998);
+    const report = checkConcept(valid, proposal(valid, 16));
+    expect(result(report, 'bma.road-height').status).toBe('pass');
+    expect(result(report, 'mr55.road-height').status).toBe('pass');
+    const invalid = site(9.997);
+    expectInvalid(invalid, proposal(invalid, 16), 'bma.roadside-access', /frontage.*contact/i);
+  });
+
+  it.each([false, true])('rejects a rotated point contact and accepts finite overlap (reversed: %s)', reversed => {
+    const outer = geoRing([[1, 1.006], [61, 61.366], [10.7, 111.366], [-49.3, 51.006]]);
+    const base = normalized(documentedFixture({
+      nearBoundary: missing, farBoundary: known(segment(-10, -30, 70, 50.48), 'primary'),
+      centreline: known(segment(-10, -20, 70, 60.48), 'primary'),
+    }, { parcel: { outer, holes: [] } }));
+    function site(x: number, y: number) {
+      const p = { x: 0, y: 0 };
+      const q = { x, y };
+      return setNear(base, reversed ? { a: q, b: p } : { a: p, b: q });
+    }
+    const invalid = site(1, 1.006);
+    expectInvalid(invalid, proposal(invalid, 40), 'bma.roadside-access', /frontage.*contact/i);
+    const valid = site(20, 20.12);
+    const report = checkConcept(valid, proposal(valid, 40));
+    expect(result(report, 'bma.road-height').status).toBe('pass');
+    expect(result(report, 'mr55.road-height').status).toBe('pass');
+  });
+
+  it.each([
+    [missing, /unavailable/i],
+    [known(segment(-10, -20, 70, -20), 'unverified'), /does not authenticate/],
+    [known(segment(-10, 0.001, 70, 0.001), 'primary'), /signed parcel side/],
+    [known(segment(30, 0, 30.1, 0), 'primary'), /too short/],
+  ] as const)('makes both heights, centreline setbacks and MR33 frontage indeterminate (%#)', (nearBoundary, reason) => {
+    const input = documentedFixture({ nearBoundary, rowWidthM: known(exact(8), 'primary') });
+    // Use a 12 m width for the MR33 case so that independent width evidence
+    // cannot decide the frontage-and-route result on its own.
+    const site = normalized(input);
+    const report = checkConcept(site, proposal(site));
+    for (const id of ['bma.road-height', 'mr55.road-height', 'bma.road-setback', 'mr55.road-setback'] as const) {
+      expect(result(report, id)).toMatchObject({ status: 'unknown', reasons: expect.arrayContaining([expect.stringMatching(reason)]) });
+    }
+    const wide = normalized(documentedFixture({ nearBoundary }));
+    expect(result(checkConcept(wide, proposal(wide)), 'mr33.frontage-and-route')).toMatchObject({
+      status: 'unknown', reasons: expect.arrayContaining([expect.stringMatching(reason)]),
+    });
+  });
+
+  it('withholds definite road checks when raw and projected near endpoints disagree', () => {
+    const base = normalized(documentedFixture());
+    const site = { ...base, road: { ...base.road, nearBoundary: known(line(0, 10, 50), 'primary') } };
+    const report = checkConcept(site, proposal(site));
+    expect(result(report, 'bma.road-height')).toMatchObject({ status: 'unknown', reasons: [expect.stringMatching(/evidence disagree/)] });
+    expect(result(report, 'mr33.frontage-and-route').status).toBe('unknown');
+  });
+
+  it('requires declared MR33 length to fit one contiguous authenticated contact span', () => {
+    const short = normalized(documentedFixture({ nearBoundary: known(segment(30, 0, 31, 0), 'primary') }));
+    const shortReport = checkConcept(short, proposal(short));
+    expect(result(shortReport, 'bma.road-height').status).toBe('pass');
+    expect(result(shortReport, 'mr33.frontage-and-route')).toMatchObject({
+      status: 'unknown', reasons: expect.arrayContaining([expect.stringMatching(/longest contiguous contact/)]),
+    });
+
+    // A five-metre-deep notch separates two 20 m frontage intervals.
+    const outer = geoRing([[0, 0], [20, 0], [20, 5], [40, 5], [40, 0], [60, 0], [60, 50], [0, 50]]);
+    for (const [length, status] of [[known(exact(30), 'primary'), 'unknown'], [known(exact(20), 'primary'), 'pass'],
+      [known(exact(20), 'unverified'), 'unknown'], [missing, 'unknown']] as const) {
+      const site = normalized(documentedFixture({}, {
+        parcel: { outer, holes: [] }, frontageLengthM: length,
+      }));
+      expect(result(checkConcept(site, proposal(site)), 'mr33.frontage-and-route').status).toBe(status);
+    }
+  });
+
+  it('keeps the independent office transit alternative available when near frontage is missing', () => {
+    const input = documentedFixture({ nearBoundary: missing }, {
+      use: 'office', officeOperatingAreaM2: known(exact(11_000), 'primary'),
+    });
+    for (const [proximity, status] of [['outside', 'unknown'], ['within', 'pass']] as const) {
+      const site = normalized({ ...input, overlays: { ...input.overlays, massTransitStation500m: known(proximity, 'primary') } });
+      const concept = proposal(site);
+      const office: Concept = {
+        ...concept, use: 'office',
+        buildings: concept.buildings.map(b => ({ ...b, floors: b.floors.map(f => ({ ...f, use: 'office' })) })),
+      };
+      expect(result(checkConcept(site, office), 'c5.office-large-operating-area-access').status).toBe(status);
+    }
+  });
 });

@@ -56,6 +56,24 @@ export function fixture(over: Partial<SiteInput> = {}): SiteInput {
   };
 }
 
+export function documentedFixture(road: Partial<RoadEvidence> = {}, over: Partial<SiteInput> = {}): SiteInput {
+  return fixture({
+    scenario: 'documented-site', parcelProvenance: 'surveyed',
+    parcel: { outer: box(0, 0, 60, 50), holes: [] },
+    zoneMembership: known('inside', 'primary'),
+    additionalRoadFrontage: known('none', 'primary'), frontageLengthM: known(exact(60), 'primary'),
+    frontageRoad: fixtureRoad({
+      nearBoundary: known(segment(-10, 0, 70, 0), 'primary'),
+      farBoundary: known(segment(-10, -12, 70, -12), 'primary'),
+      centreline: known(segment(-10, -5, 70, -5), 'primary'),
+      rowWidthM: known(exact(12), 'primary'), roadDatumZ: known(exact(-1), 'primary'),
+      publicStatus: known('public', 'primary'), connectingRoute: known({ minContinuousRowM: 12 }, 'primary'),
+      ...road,
+    }),
+    ...over,
+  });
+}
+
 export function normalized(input = fixture()) {
   const result = normalizeSite(input);
   if (!result.ok) throw new Error(JSON.stringify(result.issues));

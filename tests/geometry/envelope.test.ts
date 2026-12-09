@@ -4,7 +4,7 @@ import type { Envelope } from '../../src/contracts/concept';
 import { exact, type XYMultiPolygon } from '../../src/contracts/coords';
 import { known } from '../../src/contracts/evidence';
 import { buildEnvelope } from '../../src/geometry';
-import { box, fixture, fixtureRoad, geoRing, missing, missingRoad, normalized, segment, signedArea } from './fixtures';
+import { box, documentedFixture, fixture, fixtureRoad, geoRing, missing, missingRoad, normalized, segment, signedArea } from './fixtures';
 
 function regionArea(region: XYMultiPolygon): number {
   return region.reduce((sum, polygon) => sum + signedArea(polygon.outer)
@@ -248,6 +248,40 @@ describe('height bands and grade handling', () => {
     // The seven 3 m plates each have (40 - 6.064) × (30 - 6.064) m².
     expect(env.areaUpperBoundM2.min).toBe(500);
     expect(env.areaUpperBoundM2.max).toBeCloseTo(7 * (40 - 6.064) * (30 - 6.064), 6);
+  });
+});
+
+describe('documented frontage prerequisites', () => {
+  const input = documentedFixture({
+    rowWidthM: known(exact(8), 'primary'),
+    centreline: known(segment(-10, -4, 70, -4), 'primary'),
+    farBoundary: known(segment(-10, -8, 70, -8), 'primary'),
+  });
+  const base = normalized(input);
+
+  it.each([
+    [missing, /unavailable/i],
+    [known(segment(-10, -20, 70, -20), 'unverified'), /does not authenticate/],
+    [known(segment(-10, 0.001, 70, 0.001), 'primary'), /single inward side/],
+    [known(segment(30, 0, 30.1, 0), 'primary'), /too short/],
+  ] as const)('withholds both road references when near frontage is unusable (%#)', (nearBoundary, reason) => {
+    const site = normalized({ ...input, frontageRoad: { ...input.frontageRoad, nearBoundary } });
+    const envelope = buildEnvelope(site);
+    expect(envelope.slices).toHaveLength(1);
+    for (const id of ['bma.road-height', 'mr55.road-height', 'bma.road-setback', 'mr55.road-setback', 'mr33.frontage-and-route']) {
+      expect(unsupported(envelope, id)).toMatch(reason);
+    }
+    expect(envelope.exclusions.map(exclusion => exclusion.ruleId)).toEqual(['bma.private-side-openings']);
+    expect(bounds(envelope.slices[0]!.allowed).minY).toBe(3.032);
+  });
+
+  it('withholds contradictory projected near evidence and models valid partial coverage', () => {
+    const changed = { ...base, road: { ...base.road, nearBoundary: known({ a: { x: 10, y: 0 }, b: { x: 50, y: 0 } }, 'primary') } };
+    expect(unsupported(buildEnvelope(changed), 'bma.road-height')).toMatch(/evidence disagree/);
+    const partial = normalized(documentedFixture({ nearBoundary: known(segment(10, 0, 50, 0), 'primary') }));
+    const envelope = buildEnvelope(partial);
+    expect(envelope.slices.length).toBeGreaterThan(1);
+    expect(unsupported(envelope, 'bma.road-setback')).toMatch(/outside the usable perpendicular extent/);
   });
 });
 

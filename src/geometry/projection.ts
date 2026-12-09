@@ -1,6 +1,6 @@
 import type { Point64 } from 'clipper2-ts';
 import proj4 from 'proj4';
-import type { LngLat, LocalProjection, XY } from '../contracts/coords';
+import type { GeoSegment, LngLat, LocalProjection, XY, XYSegment } from '../contracts/coords';
 
 export const BANGKOK_PROJECTION: LocalProjection = Object.freeze({
   id: 'bangkok-wgs84-tmerc-100.525-13.725-v1',
@@ -58,4 +58,18 @@ export function toMm({ x, y }: XY): Point64 {
 
 export function toMetres({ x, y }: Point64): XY {
   return { x: x / MM_PER_M, y: y / MM_PER_M };
+}
+
+/** Check that raw endpoints produce the supplied metric grid segment, in either order. */
+export function matchesProjectedSegment(raw: GeoSegment, projected: XYSegment): boolean {
+  if (!Array.isArray(raw?.a) || !Array.isArray(raw.b) || !projected?.a || !projected.b) return false;
+  try {
+    const a = toMetres(toMm(projectMetres(raw.a)));
+    const b = toMetres(toMm(projectMetres(raw.b)));
+    const equal = (p: XY, q: XY) => p.x === q.x && p.y === q.y;
+    return (equal(a, projected.a) && equal(b, projected.b)) || (equal(a, projected.b) && equal(b, projected.a));
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
 }

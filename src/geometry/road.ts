@@ -4,7 +4,7 @@ import type { XYSegment } from '../contracts/coords';
 import type { ScenarioKind } from '../contracts/site';
 import { COMPUTATIONAL_MARGIN_MM } from './regions';
 import { roundMm, toMm } from './projection';
-import { canonicalRing, comparePoint, type PolygonMm } from './topology';
+import { canonicalRing, comparePoint, orient, type PolygonMm } from './topology';
 
 export const ROAD_ALIGNMENT_KEYS = ['nearBoundary', 'farBoundary', 'centreline'] as const;
 
@@ -25,8 +25,31 @@ export interface RoadFrame {
 
 type FrameResult = { frame: RoadFrame } | { reason: string };
 
+/** Positive finite outer-edge contact within the computational 2 mm grid allowance. */
+export function hasDocumentedFrontage(outer: readonly Point64[], near: XYSegment): boolean {
+  const a = toMm(near.a);
+  const b = toMm(near.b);
+  const dx = BigInt(b.x - a.x);
+  const dy = BigInt(b.y - a.y);
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0n) return false;
+  const contactPosition = (p: Point64) => {
+    const x = BigInt(p.x - a.x);
+    const y = BigInt(p.y - a.y);
+    const cross = dx * y - dy * x;
+    if (cross * cross > 4n * lengthSquared) return null;
+    const dot = x * dx + y * dy;
+    return dot < 0n ? 0n : dot > lengthSquared ? lengthSquared : dot;
+  };
+  const positions = outer.map(contactPosition);
+  return positions.some((start, i) => {
+    const end = positions[(i + 1) % positions.length]!;
+    return start !== null && end !== null && start !== end;
+  });
+}
+
 export function roadFrame(
-  alignment: Evidenced<XYSegment>, outer: readonly Point64[], scenario: ScenarioKind,
+  alignment: Evidenced<XYSegment>, outer: readonly Point64[], scenario: ScenarioKind, documentedNear = false,
 ): FrameResult {
   if (alignment.state === 'unknown') return { reason: alignment.reason };
   const { grade } = alignment;
@@ -49,6 +72,9 @@ export function roadFrame(
   let maxSide = -Infinity;
   let minAlong = Infinity;
   let maxAlong = -Infinity;
+  let minCross = Infinity;
+  let maxCross = -Infinity;
+  let maxDistanceSquared = 0;
   for (const p of outer) {
     const side = (p.x - a.x) * -uy + (p.y - a.y) * ux;
     const t = along(p);
@@ -56,19 +82,34 @@ export function roadFrame(
     maxSide = Math.max(maxSide, side);
     minAlong = Math.min(minAlong, t);
     maxAlong = Math.max(maxAlong, t);
-    axisErrorMm = Math.max(axisErrorMm, 4 * Math.hypot(p.x - a.x, p.y - a.y) / length);
+    if (documentedNear) {
+      const cross = orient(a, b, p);
+      minCross = Math.min(minCross, cross);
+      maxCross = Math.max(maxCross, cross);
+      maxDistanceSquared = Math.max(maxDistanceSquared, (p.x - a.x) ** 2 + (p.y - a.y) ** 2);
+    } else {
+      axisErrorMm = Math.max(axisErrorMm, 4 * Math.hypot(p.x - a.x, p.y - a.y) / length);
+    }
   }
 
+  const lengthSquared = dx ** 2 + dy ** 2;
+  if (documentedNear) axisErrorMm = 4 * Math.sqrt(maxDistanceSquared / lengthSquared);
   const sideUncertaintyMm = Math.ceil(axisErrorMm) + 2;
-  const positive = minSide >= -sideUncertaintyMm && maxSide > sideUncertaintyMm;
-  const negative = maxSide <= sideUncertaintyMm && minSide < -sideUncertaintyMm;
+  const beyondUncertainty = (cross: number) => BigInt(cross) ** 2n > BigInt(sideUncertaintyMm) ** 2n * BigInt(lengthSquared);
+  const positive = documentedNear ? minCross >= 0 && beyondUncertainty(maxCross)
+    : minSide >= -sideUncertaintyMm && maxSide > sideUncertaintyMm;
+  const negative = documentedNear ? maxCross <= 0 && beyondUncertainty(minCross)
+    : maxSide <= sideUncertaintyMm && minSide < -sideUncertaintyMm;
   if (!positive && !negative) return { reason: 'The parcel does not identify a single inward side of the alignment.' };
   const side = positive ? 1 : -1;
   const nx = -uy * side;
   const ny = ux * side;
   const inward = (point: Point64) => (point.x - a.x) * nx + (point.y - a.y) * ny;
   const marginMm = COMPUTATIONAL_MARGIN_MM + Math.ceil(axisErrorMm);
-  if (length - 2 * marginMm < 2) return { reason: 'The finite alignment is too short for the grid and endpoint allowance.' };
+  const minimumLength = 2 * marginMm + 2;
+  if (documentedNear ? lengthSquared < minimumLength ** 2 : length - 2 * marginMm < 2) {
+    return { reason: 'The finite alignment is too short for the grid and endpoint allowance.' };
+  }
   return {
     frame: {
       grade, a, ux, uy, nx, ny, length, marginMm, along, inward,

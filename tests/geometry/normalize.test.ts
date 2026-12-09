@@ -159,9 +159,30 @@ describe('documented frontage contact regression', () => {
     expect(normalizeSite(documented(ax, ay, bx, by)).ok).toBe(true);
   });
 
+  it.each([false, true])('applies the inclusive 2 mm grid tolerance at y = 10 m (reversed: %s)', reversed => {
+    const withOffset = (y: number) => ({
+      ...documented(reversed ? 70 : -10, y, reversed ? -10 : 70, y),
+      parcel: { outer: box(0, 10, 60, 60), holes: [] },
+    });
+    expect(normalizeSite(withOffset(9.998)).ok).toBe(true);
+    expect(errors(withOffset(9.997))).toContain('road-alignment-unsupported');
+  });
+
+  it.each([false, true])('distinguishes rotated endpoint-only and positive overlap (reversed: %s)', reversed => {
+    const parcel = { outer: geoRing([[1, 1.006], [2, 2.012], [0.994, 3.012], [-0.006, 2.006]]), holes: [] };
+    const input = (x: number, y: number) => ({
+      ...(reversed ? documented(x, y, 0, 0) : documented(0, 0, x, y)),
+      parcel,
+    });
+    expect(errors(input(1, 1.006))).toContain('road-alignment-unsupported');
+    expect(normalizeSite(input(1.5, 1.509)).ok).toBe(true);
+  });
+
   it('does not change illustrative scenario behavior or explicit unknown evidence', () => {
     const detached = documented(-10, -20, 70, -20);
     expect(normalizeSite({ ...detached, scenario: 'illustrative' }).ok).toBe(true);
-    expect(normalizeSite({ ...detached, frontageRoad: { ...detached.frontageRoad, nearBoundary: missing } }).ok).toBe(true);
+    const site = normalized({ ...detached, frontageRoad: { ...detached.frontageRoad, nearBoundary: missing } });
+    expect(site.input.frontageRoad.nearBoundary).toEqual(missing);
+    expect(site.road.nearBoundary).toEqual(missing);
   });
 });

@@ -1,9 +1,10 @@
-import { exact, unknown, type CheckResult, type EvidenceGrade, type Evidenced, type NormalizedSite, type Range } from '../contracts';
+import { exact, unknown, type CheckResult, type EvidenceGrade, type Evidenced, type NormalizedSite, type Range, type XY } from '../contracts';
+import { matchesProjectedSegment } from '../geometry/projection';
 import {
   atLeast, atMost, bma50Qualifies, bmaRoadHeightCheck, bmaRoadSetback, gate, mr55RoadHeightCheck, mr55RoadHeightDatumZ,
   mr55RoadSetback, mr55Section41Qualifies, PARAMS,
 } from '../rules';
-import { delta, distanceBounds, dot, exactScale, exactSum, finiteRange, orientation, units, type Point } from './exact';
+import { SQUARE_METRE, delta, distanceBounds, dot, exactScale, exactSum, finiteRange, orientation, type Point } from './exact';
 import { footWithin, GeometryError, hasCommonSpan, lineSquaredDistance, readSegment, type Edge, type Polygon } from './geometry';
 import { buildingSubject, InvalidProposal, SITE, type BuildingGeometry } from './model';
 
@@ -13,7 +14,7 @@ interface Alignment {
   readonly grade: EvidenceGrade;
 }
 
-type AlignmentEvidence = { readonly alignment: Alignment } | { readonly reason: string };
+type AlignmentEvidence = { readonly alignment: Alignment; readonly contactLengthUpperM?: number } | { readonly reason: string };
 type AlignmentKey = 'nearBoundary' | 'farBoundary' | 'centreline';
 
 export interface RoadGeometry {
@@ -68,24 +69,91 @@ function alignment(site: NormalizedSite, parcel: Polygon, key: AlignmentKey): Al
   return { alignment: { edge, siteSide, grade: original.grade } };
 }
 
-/** Independently test finite frontage contact using exact coordinate arithmetic. */
-function hasDocumentedFrontage(parcel: Polygon, near: Edge): boolean {
+function gridPoint({ x, y }: XY): Point | null {
+  const mx = Math.round(x * 1000);
+  const my = Math.round(y * 1000);
+  if (!Number.isSafeInteger(mx) || !Number.isSafeInteger(my) || mx / 1000 !== x || my / 1000 !== y) return null;
+  return { x: BigInt(mx), y: BigInt(my) };
+}
+
+/** Find the longest contiguous contact span in dot-product units on the millimetre grid. */
+function contactSpan(outer: readonly Point[], near: Edge, lengthSquared: bigint): bigint {
   const direction = delta(near.b, near.a);
-  const lengthSquared = dot(direction, direction);
-  const tolerance = units(0.002);
-  const onLine = (p: Point) => {
-    const offset = orientation(near.a, near.b, p);
-    return offset * offset <= tolerance * tolerance * lengthSquared;
-  };
-  const along = (p: Point) => dot(delta(p, near.a), direction);
-  return parcel.edges.slice(0, parcel.outer.length).some(({ a, b }) => {
-    if (!onLine(a) || !onLine(b)) return false;
-    const t = along(a);
-    const u = along(b);
-    const lower = t < u ? t : u;
-    const upper = t > u ? t : u;
-    return (upper < lengthSquared ? upper : lengthSquared) > (lower > 0n ? lower : 0n);
+  const positions = outer.map(p => {
+    const cross = orientation(near.a, near.b, p);
+    return cross * cross <= 4n * lengthSquared ? dot(delta(p, near.a), direction) : null;
   });
+  const intervals = positions.flatMap((a, i) => {
+    const b = positions[(i + 1) % positions.length]!;
+    if (a === null || b === null) return [];
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    const start = lo < 0n ? 0n : lo;
+    const end = hi > lengthSquared ? lengthSquared : hi;
+    return end > start ? [{ start, end }] : [];
+  }).sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+
+  let start = 0n;
+  let end = 0n;
+  let longest = 0n;
+  for (const interval of intervals) {
+    if (interval.start > end) start = interval.start;
+    if (interval.end > end) end = interval.end;
+    if (end - start > longest) longest = end - start;
+  }
+  return longest;
+}
+
+function documentedNear(site: NormalizedSite): AlignmentEvidence {
+  const raw = site.input.frontageRoad.nearBoundary;
+  const projected = site.road.nearBoundary;
+  if (raw.state === 'unknown') return { reason: raw.reason };
+  if (projected.state === 'unknown') return { reason: projected.reason };
+  if (raw.grade !== projected.grade || !matchesProjectedSegment(raw.value, projected.value)) {
+    return { reason: 'Declared and projected near ROW boundary evidence disagree.' };
+  }
+  if (raw.grade !== 'primary') return { reason: `The near ROW boundary grade (${raw.grade}) does not authenticate frontage.` };
+
+  // The normalizer serializes integer millimetres as binary64 metres. Recover
+  // that grid for frontage only. Building geometry retains exact binary64 semantics.
+  const a = gridPoint(projected.value.a);
+  const b = gridPoint(projected.value.b);
+  const outer = site.parcel.outer.map(gridPoint);
+  if (site.quantumM !== 0.001 || !a || !b || outer.some(p => p === null)) {
+    return { reason: 'Documented frontage needs a normalized millimetre grid.' };
+  }
+  const direction = delta(b, a);
+  const lengthSquared = dot(direction, direction);
+  if (lengthSquared === 0n) return { reason: 'The near ROW boundary has coincident endpoints.' };
+  const points = outer.filter(p => p !== null);
+  const span = contactSpan(points, { a, b }, lengthSquared);
+  if (span === 0n) {
+    throw new InvalidProposal('bma.roadside-access', SITE,
+      'Documented frontage must have positive-length contact with the parcel outer boundary.');
+  }
+
+  const offsets = points.map(p => orientation(a, b, p));
+  const origin = a.x < b.x || (a.x === b.x && a.y < b.y) ? a : b;
+  const maxDistanceSquared = points.reduce((max, p) => {
+    const d = delta(p, origin);
+    const squared = dot(d, d);
+    return squared > max ? squared : max;
+  }, 0n);
+  // Apply the endpoint allowance about the same geometric end in either direction.
+  const axisErrorMm = BigInt(Math.ceil(4 * Math.sqrt(Number(maxDistanceSquared) / Number(lengthSquared))));
+  const sideLimitSquared = (axisErrorMm + 2n) ** 2n * lengthSquared;
+  const positive = offsets.every(c => c >= 0n) && offsets.some(c => c * c > sideLimitSquared);
+  const negative = offsets.every(c => c <= 0n) && offsets.some(c => c * c > sideLimitSquared);
+  if (!positive && !negative) return { reason: 'The near ROW boundary does not establish one signed parcel side.' };
+
+  // The 32 mm computational margin also bounds the envelope's usable span.
+  const minimumLengthMm = 2n * (32n + axisErrorMm) + 2n;
+  if (lengthSquared < minimumLengthMm ** 2n) {
+    return { reason: 'The finite near ROW boundary is too short for the grid and endpoint allowance.' };
+  }
+  return {
+    alignment: { edge: readSegment(projected.value, 'nearBoundary'), siteSide: positive ? 1 : -1, grade: raw.grade },
+    contactLengthUpperM: distanceBounds({ numerator: span ** 2n * SQUARE_METRE, denominator: lengthSquared * 1000000n }).max,
+  };
 }
 
 export function readRoad(site: NormalizedSite, parcel: Polygon): RoadGeometry {
@@ -94,20 +162,19 @@ export function readRoad(site: NormalizedSite, parcel: Polygon): RoadGeometry {
   const width = numericRoadEvidence(site, 'rowWidthM');
   const datum = numericRoadEvidence(site, 'roadDatumZ');
   const grades = [publicStatus, second].flatMap((e) => e.state === 'known' ? [e.grade] : []);
+  const documented = site.input.scenario === 'documented-site';
+  const unavailable = (missing: { reason: string }): RoadGeometry => ({
+    near: missing, far: missing, centre: missing, width: documented ? unknown(missing.reason, width.citations) : width, datum, grades,
+  });
   if (publicStatus.state !== 'known' || publicStatus.value !== 'public' ||
       second.state !== 'known' || second.value !== 'none') {
     const reasons = ['Nearest-road geometry requires one evidenced public frontage.'];
     if (publicStatus.state === 'unknown') reasons.push(publicStatus.reason);
     if (second.state === 'unknown') reasons.push(second.reason);
-    const missing = { reason: reasons.join(' ') };
-    return { near: missing, far: missing, centre: missing, width, datum, grades };
+    return unavailable({ reason: reasons.join(' ') });
   }
-  const near = alignment(site, parcel, 'nearBoundary');
-  if (site.input.scenario === 'documented-site' && 'alignment' in near
-    && !hasDocumentedFrontage(parcel, near.alignment.edge)) {
-    throw new InvalidProposal('bma.roadside-access', SITE,
-      'Documented frontage must have positive-length contact with the parcel outer boundary.');
-  }
+  const near = documented ? documentedNear(site) : alignment(site, parcel, 'nearBoundary');
+  if (documented && 'reason' in near) return unavailable(near);
   const otherSideOfNear = (candidate: AlignmentEvidence, label: string): AlignmentEvidence => {
     if ('reason' in candidate || 'reason' in near) return candidate;
     const n = near.alignment;

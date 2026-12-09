@@ -7,7 +7,7 @@ import { isCurrentResponse, type ComputeRequest, type ResultResponse } from '../
 import * as designs from '../../src/designs';
 import { buildEnvelope } from '../../src/geometry';
 import { computeFeasibility } from '../../src/worker/computeFeasibility';
-import { box, fixture, fixtureRoad, missingRoad, normalized, segment } from '../geometry/fixtures';
+import { box, documentedFixture, fixture, fixtureRoad, missing, missingRoad, normalized, segment } from '../geometry/fixtures';
 
 function request(site: SiteInput): ComputeRequest {
   return { type: 'compute', revision: site.revision, site };
@@ -176,22 +176,52 @@ describe('computeFeasibility', () => {
 });
 
 it('withholds all geometry for a documented road detached from the parcel', () => {
-  const site = fixture({
-    scenario: 'documented-site', parcelProvenance: 'surveyed',
-    parcel: { outer: box(0, 0, 60, 50), holes: [] },
-    zoneMembership: known('inside', 'primary'),
-    frontageRoad: fixtureRoad({
-      nearBoundary: known(segment(-10, -20, 70, -20), 'primary'),
-      centreline: known(segment(-10, -25, 70, -25), 'primary'),
-      farBoundary: known(segment(-10, -32, 70, -32), 'primary'),
-      rowWidthM: known(exact(12), 'primary'), publicStatus: known('public', 'primary'),
-      connectingRoute: known({ minContinuousRowM: 12 }, 'primary'),
-    }),
-    frontageLengthM: known(exact(60), 'primary'),
+  const site = documentedFixture({
+    nearBoundary: known(segment(-10, -20, 70, -20), 'primary'),
+    centreline: known(segment(-10, -25, 70, -25), 'primary'),
+    farBoundary: known(segment(-10, -32, 70, -32), 'primary'),
   });
   expect(computeFeasibility(request(site))).toEqual({
     type: 'invalid-input', revision: site.revision, issues: expect.arrayContaining([
       expect.objectContaining({ code: 'road-alignment-unsupported', path: 'frontageRoad.nearBoundary', severity: 'error' }),
     ]),
   });
+});
+
+it.each([
+  [missing, /unavailable/i],
+  [known(segment(-10, -20, 70, -20), 'unverified'), /does not authenticate/],
+  [known(segment(-10, 0.001, 70, 0.001), 'primary'), /signed parcel side/],
+] as const)('returns documented concepts with unknown road checks for unavailable near frontage (%#)', (nearBoundary, reason) => {
+  const response = result(documentedFixture({
+    nearBoundary, centreline: known(segment(-10, -25, 70, -25), 'primary'),
+    farBoundary: known(segment(-10, -32, 70, -32), 'primary'),
+    rowWidthM: known(exact(8), 'primary'),
+  }));
+  expect(response.concepts).toHaveLength(2);
+  expect(response.envelope.slices).toHaveLength(1);
+  for (const report of response.reports) {
+    for (const ruleId of ['bma.road-height', 'mr55.road-height', 'bma.road-setback', 'mr55.road-setback']) {
+      expect(report.results.find(check => check.ruleId === ruleId)).toMatchObject({
+        status: 'unknown', reasons: expect.arrayContaining([expect.stringMatching(reason)]),
+      });
+    }
+  }
+});
+
+it.each([false, true])('keeps both worker concepts at the 2 mm frontage limit (reversed: %s)', reversed => {
+  const site = (y: number) => documentedFixture({
+    nearBoundary: known(segment(reversed ? 70 : -10, y, reversed ? -10 : 70, y), 'primary'),
+    farBoundary: known(segment(-10, y - 12, 70, y - 12), 'primary'),
+    centreline: known(segment(-10, y - 5, 70, y - 5), 'primary'),
+  }, { parcel: { outer: box(0, 10, 60, 60), holes: [] } });
+  const response = result(site(9.998));
+  expect(response.concepts).toHaveLength(2);
+  for (const report of response.reports) {
+    expect(report.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ruleId: 'bma.road-height', status: 'pass' }),
+      expect.objectContaining({ ruleId: 'mr55.road-height', status: 'pass' }),
+    ]));
+  }
+  expect(computeFeasibility(request(site(9.997)))).toMatchObject({ type: 'invalid-input' });
 });
