@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkConcept } from '../../src/checker';
 import {
-  CONTRACT_VERSION, exact, range, unknown, type CheckReport, type Concept, type NormalizedSite, type RuleId,
+  CONTRACT_VERSION, exact, known, range, unknown, type CheckReport, type Concept, type NormalizedSite, type RuleId,
 } from '../../src/contracts';
 import {
   concaveCrossingSite, exclusion, expected, illustrative, line, makeConcept, makeSite, nestedBuilding, rectangle,
@@ -562,4 +562,29 @@ describe('MR33 and other access', () => {
     expect(result(report, 'bma.clear-ring')).toMatchObject({ status: 'pass', actual: exact(6), limit: exact(2) });
     expect(result(report, 'c5.osr').actual).toEqual(exact(2575));
   });
+});
+
+it('independently rejects a detached documented ROW even when normalization is bypassed', () => {
+  const base = makeSite();
+  const original = base.input.frontageRoad;
+  const site: NormalizedSite = {
+    ...base,
+    input: {
+      ...base.input, scenario: 'documented-site', parcelProvenance: 'surveyed',
+      frontageRoad: {
+        ...original, publicStatus: known('public', 'primary'),
+        nearBoundary: known(original.nearBoundary.state === 'known' ? original.nearBoundary.value : { a: [0, 0], b: [1, 0] }, 'primary'),
+      },
+    },
+    road: {
+      ...base.road, nearBoundary: known(line(-20), 'primary'),
+      farBoundary: known(line(-32), 'primary'), centreline: known(line(-25), 'primary'),
+    },
+  };
+  const report = checkConcept(site, makeConcept(site));
+  expect(report.overall.status).toBe('fail');
+  expect(report.results).toContainEqual(expect.objectContaining({
+    ruleId: 'bma.roadside-access', status: 'fail',
+    reasons: expect.arrayContaining([expect.stringMatching(/frontage.*contact/i)]),
+  }));
 });

@@ -95,6 +95,29 @@ function projectAlignment(
   return { ...evidence, value: { a: toMetres(a), b: toMetres(b) } };
 }
 
+/**
+ * Require a positive-length overlap between the finite near ROW and an outer
+ * parcel edge. Allow the same 2 mm grid allowance as frontagePieces; this is
+ * computational tolerance, not a cadastral/survey tolerance.
+ */
+function hasDocumentedFrontage(outer: Path64, near: XYSegment): boolean {
+  const a = toMm(near.a);
+  const b = toMm(near.b);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  if (!(length > 0)) return false;
+  const along = (p: Point64) => ((p.x - a.x) * dx + (p.y - a.y) * dy) / length;
+  const onLine = (p: Point64) => Math.abs(orient(a, b, p)) <= 2 * length;
+  return outer.some((p, i) => {
+    const q = outer[(i + 1) % outer.length]!;
+    if (!onLine(p) || !onLine(q)) return false;
+    const t = along(p);
+    const u = along(q);
+    return Math.min(length, Math.max(t, u)) > Math.max(0, Math.min(t, u));
+  });
+}
+
 function checkRange(
   evidence: Evidenced<Range> | undefined, lowerBound: number, code: ValidationCode, path: string, issues: ValidationIssue[],
 ): void {
@@ -212,6 +235,14 @@ export function normalizeSite(input: SiteInput): NormalizeSiteResult {
     holes.push(hole);
   }
   if (hasErrors(issues) || !outer || !nearBoundary || !farBoundary || !centreline) return { ok: false, issues };
+
+  if (input.scenario === 'documented-site' && nearBoundary.state === 'known'
+    && !hasDocumentedFrontage(outer, nearBoundary.value)) {
+    return { ok: false, issues: [...issues, error(
+      'road-alignment-unsupported', 'frontageRoad.nearBoundary',
+      'Documented frontage must have positive-length contact with the parcel outer boundary.',
+    )] };
+  }
 
   holes.sort(compareRing);
   const parcel = { outer: outer.map(toMetres), holes: holes.map(hole => hole.map(toMetres)) };

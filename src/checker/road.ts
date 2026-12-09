@@ -3,7 +3,7 @@ import {
   atLeast, atMost, bma50Qualifies, bmaRoadHeightCheck, bmaRoadSetback, gate, mr55RoadHeightCheck, mr55RoadHeightDatumZ,
   mr55RoadSetback, mr55Section41Qualifies, PARAMS,
 } from '../rules';
-import { distanceBounds, exactScale, exactSum, finiteRange, orientation, type Point } from './exact';
+import { delta, distanceBounds, dot, exactScale, exactSum, finiteRange, orientation, units, type Point } from './exact';
 import { footWithin, GeometryError, hasCommonSpan, lineSquaredDistance, readSegment, type Edge, type Polygon } from './geometry';
 import { buildingSubject, InvalidProposal, SITE, type BuildingGeometry } from './model';
 
@@ -68,6 +68,26 @@ function alignment(site: NormalizedSite, parcel: Polygon, key: AlignmentKey): Al
   return { alignment: { edge, siteSide, grade: original.grade } };
 }
 
+/** Independently test finite frontage contact using exact coordinate arithmetic. */
+function hasDocumentedFrontage(parcel: Polygon, near: Edge): boolean {
+  const direction = delta(near.b, near.a);
+  const lengthSquared = dot(direction, direction);
+  const tolerance = units(0.002);
+  const onLine = (p: Point) => {
+    const offset = orientation(near.a, near.b, p);
+    return offset * offset <= tolerance * tolerance * lengthSquared;
+  };
+  const along = (p: Point) => dot(delta(p, near.a), direction);
+  return parcel.edges.slice(0, parcel.outer.length).some(({ a, b }) => {
+    if (!onLine(a) || !onLine(b)) return false;
+    const t = along(a);
+    const u = along(b);
+    const lower = t < u ? t : u;
+    const upper = t > u ? t : u;
+    return (upper < lengthSquared ? upper : lengthSquared) > (lower > 0n ? lower : 0n);
+  });
+}
+
 export function readRoad(site: NormalizedSite, parcel: Polygon): RoadGeometry {
   const publicStatus = site.input.frontageRoad.publicStatus;
   const second = site.input.additionalRoadFrontage;
@@ -83,6 +103,11 @@ export function readRoad(site: NormalizedSite, parcel: Polygon): RoadGeometry {
     return { near: missing, far: missing, centre: missing, width, datum, grades };
   }
   const near = alignment(site, parcel, 'nearBoundary');
+  if (site.input.scenario === 'documented-site' && 'alignment' in near
+    && !hasDocumentedFrontage(parcel, near.alignment.edge)) {
+    throw new InvalidProposal('bma.roadside-access', SITE,
+      'Documented frontage must have positive-length contact with the parcel outer boundary.');
+  }
   const otherSideOfNear = (candidate: AlignmentEvidence, label: string): AlignmentEvidence => {
     if ('reason' in candidate || 'reason' in near) return candidate;
     const n = near.alignment;

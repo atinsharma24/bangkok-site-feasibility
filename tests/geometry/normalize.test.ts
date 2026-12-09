@@ -124,3 +124,44 @@ describe('normalizeSite', () => {
     expect(errors(fixture({ zoneMembership: known('outside', 'assumption') }))).toContain('outside-supported-zone');
   });
 });
+
+describe('documented frontage contact regression', () => {
+  const documented = (ax: number, ay: number, bx: number, by: number) => fixture({
+    scenario: 'documented-site', parcelProvenance: 'surveyed',
+    parcel: { outer: box(0, 0, 60, 50), holes: [] },
+    zoneMembership: known('inside', 'primary'),
+    frontageRoad: fixtureRoad({
+      nearBoundary: known(segment(ax, ay, bx, by), 'primary'),
+      farBoundary: known(segment(ax, ay - 12, bx, by - 12), 'primary'),
+      centreline: known(segment(ax, ay - 5, bx, by - 5), 'primary'),
+      publicStatus: known('public', 'primary'),
+    }),
+  });
+
+  it.each([
+    ['detached by 20 m', -10, -20, 70, -20],
+    ['collinear but disjoint', 61, 0, 70, 0],
+    ['point contact only', 60, 0, 70, 0],
+    ['crossing without frontage', 30, -10, 30, 60],
+  ] as const)('rejects %s', (_name, ax, ay, bx, by) => {
+    const result = normalizeSite(documented(ax, ay, bx, by));
+    expect(result).toMatchObject({ ok: false, issues: expect.arrayContaining([
+      expect.objectContaining({ code: 'road-alignment-unsupported', path: 'frontageRoad.nearBoundary', severity: 'error' }),
+    ]) });
+  });
+
+  it.each([
+    ['full contact', -10, 0, 70, 0],
+    ['partial finite contact', 10, 0, 30, 0],
+    ['reversed endpoints', 70, 0, -10, 0],
+    ['within the existing 2 mm grid allowance', -10, -0.001, 70, -0.001],
+  ] as const)('accepts %s', (_name, ax, ay, bx, by) => {
+    expect(normalizeSite(documented(ax, ay, bx, by)).ok).toBe(true);
+  });
+
+  it('does not change illustrative scenario behavior or explicit unknown evidence', () => {
+    const detached = documented(-10, -20, 70, -20);
+    expect(normalizeSite({ ...detached, scenario: 'illustrative' }).ok).toBe(true);
+    expect(normalizeSite({ ...detached, frontageRoad: { ...detached.frontageRoad, nearBoundary: missing } }).ok).toBe(true);
+  });
+});

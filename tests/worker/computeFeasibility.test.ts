@@ -7,7 +7,7 @@ import { isCurrentResponse, type ComputeRequest, type ResultResponse } from '../
 import * as designs from '../../src/designs';
 import { buildEnvelope } from '../../src/geometry';
 import { computeFeasibility } from '../../src/worker/computeFeasibility';
-import { box, fixture, missingRoad, normalized } from '../geometry/fixtures';
+import { box, fixture, fixtureRoad, missingRoad, normalized, segment } from '../geometry/fixtures';
 
 function request(site: SiteInput): ComputeRequest {
   return { type: 'compute', revision: site.revision, site };
@@ -172,5 +172,26 @@ describe('computeFeasibility', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+it('withholds all geometry for a documented road detached from the parcel', () => {
+  const site = fixture({
+    scenario: 'documented-site', parcelProvenance: 'surveyed',
+    parcel: { outer: box(0, 0, 60, 50), holes: [] },
+    zoneMembership: known('inside', 'primary'),
+    frontageRoad: fixtureRoad({
+      nearBoundary: known(segment(-10, -20, 70, -20), 'primary'),
+      centreline: known(segment(-10, -25, 70, -25), 'primary'),
+      farBoundary: known(segment(-10, -32, 70, -32), 'primary'),
+      rowWidthM: known(exact(12), 'primary'), publicStatus: known('public', 'primary'),
+      connectingRoute: known({ minContinuousRowM: 12 }, 'primary'),
+    }),
+    frontageLengthM: known(exact(60), 'primary'),
+  });
+  expect(computeFeasibility(request(site))).toEqual({
+    type: 'invalid-input', revision: site.revision, issues: expect.arrayContaining([
+      expect.objectContaining({ code: 'road-alignment-unsupported', path: 'frontageRoad.nearBoundary', severity: 'error' }),
+    ]),
   });
 });
